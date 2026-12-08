@@ -1,4 +1,4 @@
-﻿﻿﻿﻿<!DOCTYPE html>
+﻿﻿﻿﻿﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -49,6 +49,9 @@
 try {
   const { useState, useEffect, useMemo } = React;
   const API_URL = "https://script.google.com/macros/s/AKfycbzAOHk0S_fwB_bBW43qqyBxBcvgMDsdL3MARTAVMNuHJVrYF44gWz13wCc1dR1aIdrq_g/exec";
+  const PRODUCTS_API_URL = "https://script.google.com/macros/s/AKfycbw_HtJl9dqW4J4OnjMZkDTM98nKmuvcwfnh7vnoBKWJGdlB2afWqKRi2nn19AgVkm1t8A/exec";
+
+  const normProductKey = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 
   const QC_CHECKLIST_OPTIONS = [
     "Damage",
@@ -207,6 +210,7 @@ try {
 
   function AdminApp() {
     const [tickets, setTickets] = useState([]);
+    const [productImageMap, setProductImageMap] = useState({});
     const [loading, setLoading] = useState(true);
     const [errorMsg, setErrorMsg] = useState(null);
     const [viewMode, setViewMode] = useState("Ops");
@@ -254,7 +258,44 @@ try {
 
     useEffect(() => {
       fetchTickets(0);
+      fetchProductCatalogImages();
     }, []);
+
+    const fetchProductCatalogImages = () => {
+      fetch(PRODUCTS_API_URL, {
+        method: 'POST',
+        body: JSON.stringify({ action: "getProducts" }),
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' }
+      })
+      .then(res => res.json())
+      .then(res => {
+        if (res && res.success && Array.isArray(res.data)) {
+          const map = {};
+          res.data.forEach(p => {
+            const name = p["Product Name"] || p["productName"] || "";
+            const img = p["ImageURL"] || p["imageUrl"] || "";
+            if (name && img && typeof img === 'string' && img.trim()) {
+              map[normProductKey(name)] = img.trim();
+            }
+          });
+          setProductImageMap(map);
+        }
+      })
+      .catch(err => console.warn("Catalog image sync skipped:", err));
+    };
+
+    const getProductImage = (rawName) => {
+      const key = normProductKey(rawName);
+      if (!key) return null;
+      if (productImageMap[key]) return productImageMap[key];
+      const keys = Object.keys(productImageMap);
+      for (let i = 0; i < keys.length; i++) {
+        if (keys[i].length > 6 && (key.includes(keys[i]) || keys[i].includes(key))) {
+          return productImageMap[keys[i]];
+        }
+      }
+      return null;
+    };
 
     const fetchTickets = (retryCount = 0) => {
       setLoading(true);
@@ -1086,12 +1127,22 @@ try {
                               </div>
 
                               <div className="space-y-2">
-                                {items.map((it, idx) => (
+                                {items.map((it, idx) => {
+                                  const itemImg = getProductImage(it.productName);
+                                  return (
                                   <div key={idx} className="bg-slate-50 border border-slate-200/90 rounded-xl p-3 hover:border-slate-300 transition-colors">
                                     <div className="flex items-start gap-2.5">
                                       <span className="bg-slate-800 text-white text-[10px] font-black w-5 h-5 rounded-full flex items-center justify-center shrink-0 mt-0.5 shadow-sm">
                                         {it.index}
                                       </span>
+                                      {itemImg && (
+                                        <div
+                                          onClick={() => setZoomedPhoto({ url: itemImg, thumbUrl: itemImg, label: it.productName })}
+                                          className="w-12 h-12 rounded-xl border border-slate-200 bg-white overflow-hidden shrink-0 cursor-pointer hover:border-blue-500 shadow-sm"
+                                        >
+                                          <img src={itemImg} alt={it.productName} loading="lazy" className="w-full h-full object-contain p-0.5" onError={(e) => { e.target.parentNode.style.display = 'none'; }} />
+                                        </div>
+                                      )}
                                       <div className="flex-1 min-w-0">
                                         <h4 className="font-bold text-sm text-slate-900 leading-snug break-words">
                                           {it.productName}
@@ -1114,21 +1165,36 @@ try {
                                       </div>
                                     </div>
                                   </div>
-                                ))}
+                                  );
+                                })}
                               </div>
                             </div>
                           ) : (
                             /* Single-Item Display */
+                            (() => {
+                              const singleName = items.length === 1 ? items[0].productName : ticket.productName;
+                              const singleImg = getProductImage(singleName);
+                              return (
                             <div className="space-y-2 mb-3">
                               <div className="bg-slate-50 border border-slate-200 rounded-xl p-3">
-                                <div className="flex items-center gap-2 mb-1">
-                                  <span className="font-black text-xs text-slate-700 uppercase tracking-wide">
-                                    {ticket.brand || "Product"}
-                                  </span>
-                                </div>
-                                <h4 className="font-bold text-sm text-slate-900 leading-snug break-words">
-                                  {items.length === 1 ? items[0].productName : ticket.productName}
-                                </h4>
+                                <div className="flex items-start gap-3">
+                                  {singleImg && (
+                                    <div
+                                      onClick={() => setZoomedPhoto({ url: singleImg, thumbUrl: singleImg, label: singleName })}
+                                      className="w-14 h-14 rounded-xl border border-slate-200 bg-white overflow-hidden shrink-0 cursor-pointer hover:border-blue-500 shadow-sm"
+                                    >
+                                      <img src={singleImg} alt={singleName} loading="lazy" className="w-full h-full object-contain p-0.5" onError={(e) => { e.target.parentNode.style.display = 'none'; }} />
+                                    </div>
+                                  )}
+                                  <div className="flex-1 min-w-0">
+                                    <div className="flex items-center gap-2 mb-1">
+                                      <span className="font-black text-xs text-slate-700 uppercase tracking-wide">
+                                        {ticket.brand || "Product"}
+                                      </span>
+                                    </div>
+                                    <h4 className="font-bold text-sm text-slate-900 leading-snug break-words">
+                                      {singleName}
+                                    </h4>
                                 <div className="flex flex-wrap items-center gap-1.5 mt-2">
                                   {((items.length === 1 && items[0].defect) || ticket.defectType) && (
                                     <span className="text-[11px] bg-red-100 text-red-800 border border-red-200 font-bold px-2 py-0.5 rounded-md flex items-center gap-1">
@@ -1144,8 +1210,12 @@ try {
                                     </span>
                                   )}
                                 </div>
+                                  </div>
+                                </div>
                               </div>
                             </div>
+                              );
+                            })()
                           )}
 
                           {/* Remarks */}
