@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -213,6 +213,7 @@ try {
 
     // Service Center Detail States (persisted locally + synced to sheet on status updates)
     const [scMap, setScMap] = useState(() => loadLocalMap("ym_service_center_map_v1"));
+    const [inwardWaMap, setInwardWaMap] = useState(() => loadLocalMap("ym_inward_wa_map_v1"));
     const [settlementProofMap, setSettlementProofMap] = useState(() => loadLocalMap("ym_settlement_proof_v1"));
     const [scModalTicket, setScModalTicket] = useState(null);
     const [scForm, setScForm] = useState({
@@ -320,16 +321,45 @@ try {
       });
     };
 
-    // Pending Inward WhatsApp Notification to Dealer
+    // Pending Inward WhatsApp Notification to Dealer (Mandatory)
     const sendInwardWhatsApp = (ticket) => {
       const waPhone = formatWaPhone(ticket.phone);
-      if (!waPhone) return alert("Dealer phone number missing!");
+      if (!waPhone) {
+        alert("Dealer phone number missing! WhatsApp nahi bhej sakte.");
+        return false;
+      }
       const msg = `*🎫 YASH MARKETING - REPLACEMENT RECEIVED*\n\n` +
         `Namaste *${ticket.shopName}*,\n` +
         `Aapka replacement / help ticket *${ticket.ticketId}* hamare paas inward (receive) ho gaya hai.\n\n` +
         `*Product:* ${ticket.productName}\n` +
         `*Status:* Received at Yash Marketing\n\n` +
         `Aage ki QC checking ke baad aapko update bheja jayega.\nThank you!`;
+      const next = { ...inwardWaMap, [ticket.ticketId]: true };
+      setInwardWaMap(next);
+      saveLocalMap("ym_inward_wa_map_v1", next);
+      window.open(`https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`, '_blank');
+      return true;
+    };
+
+    const handleMarkInwarded = (ticket) => {
+      if (ticket.phone && !inwardWaMap[ticket.ticketId]) {
+        alert("⚠️ WhatsApp Mandatory Hai! Pehle dealer ko Inward update WhatsApp par bhej rahe hain.");
+        sendInwardWhatsApp(ticket);
+        return;
+      }
+      updateStatus(ticket, "Inwarded");
+    };
+
+    // Send Rejection WhatsApp Notification to Dealer
+    const sendRejectionWhatsApp = (ticket, reasonText = "") => {
+      const waPhone = formatWaPhone(ticket.phone);
+      if (!waPhone) return;
+      const msg = `*❌ YASH MARKETING - TICKET REJECTED*\n\n` +
+        `Namaste *${ticket.shopName}*,\n` +
+        `Aapka replacement / help ticket *${ticket.ticketId}* QC checking me *REJECT* hua hai.\n\n` +
+        `*Product:* ${ticket.productName}\n` +
+        `*Rejection Reason:* ${reasonText || ticket.qcRemarks || ticket.resolutionDetails || "QC Failed"}\n\n` +
+        `Kripya aage ki jaankari ke liye Yash Marketing me sampark karein.\nThank you!`;
       window.open(`https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`, '_blank');
     };
 
@@ -353,6 +383,10 @@ try {
       const checksText = qcChecklist.length > 0 ? "Checklist: [" + qcChecklist.join(", ") + "]" : "Checklist: None";
       const noteText = qcProblemNote.trim() ? " | Problem: " + qcProblemNote.trim() : "";
       const qcRemarks = (isApproved ? "QC Passed - " : "QC Rejected - ") + checksText + noteText;
+
+      if (!isApproved && qcModalTicket.phone) {
+        sendRejectionWhatsApp(qcModalTicket, qcRemarks);
+      }
 
       updateStatus(qcModalTicket, status, { qcRemarks }, true);
     };
@@ -408,6 +442,10 @@ try {
         };
         setSettlementProofMap(updatedProof);
         saveLocalMap("ym_settlement_proof_v1", updatedProof);
+      }
+
+      if (resolveType === "Rejected & Returned" && showResolveModal.phone) {
+        sendRejectionWhatsApp(showResolveModal, combinedDetails || showResolveModal.qcRemarks);
       }
 
       updateStatus(showResolveModal, finalStatus, {
@@ -480,8 +518,16 @@ try {
 
     const sendPavtiWhatsApp = (ticket, formOverride = null) => {
       const waPhone = formatWaPhone(ticket.phone);
-      if (!waPhone) return alert("Dealer phone number missing!");
+      if (!waPhone) {
+        alert("Dealer phone number missing!");
+        return false;
+      }
       const d = formOverride || scMap[ticket.ticketId] || {};
+      const updated = { ...d, pavtiWaSent: true };
+      saveScFormLocally(ticket.ticketId, updated);
+      if (scModalTicket && scModalTicket.ticketId === ticket.ticketId) {
+        setScForm(updated);
+      }
       const msg = `*🏢 YASH MARKETING - SERVICE CENTER PAVTI UPDATE*\n\n` +
         `Namaste *${ticket.shopName}*,\n` +
         `Aapke ticket *${ticket.ticketId}* ko Brand Service Center bheja gaya hai.\n\n` +
@@ -492,10 +538,16 @@ try {
         `*Replacement Received:* ${d.replacementReceived ? "✅ Yes (Received)" : "⏳ In Process"}\n\n` +
         `Kisi bhi jaankari ke liye sampark karein.\n- Yash Marketing`;
       window.open(`https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`, '_blank');
+      return true;
     };
 
     const handleReplaceToDealerReceive = (ticket) => {
       const d = scMap[ticket.ticketId] || {};
+      if (ticket.phone && !d.pavtiWaSent) {
+        alert("⚠️ WhatsApp Mandatory Hai! Pehle dealer ko Pavti WhatsApp par bhej rahe hain.");
+        sendPavtiWhatsApp(ticket);
+        return;
+      }
       if (!window.confirm(`Confirm Replace to Dealer Receive for ${ticket.ticketId}?`)) return;
       const updated = { ...d, replacementReceived: true };
       saveScFormLocally(ticket.ticketId, updated);
@@ -1163,17 +1215,18 @@ try {
                             {ticket.status === "Raised" && (
                               <div className="flex flex-col gap-2">
                                 <button
-                                  onClick={() => updateStatus(ticket, "Inwarded")}
+                                  onClick={() => sendInwardWhatsApp(ticket)}
+                                  className={`w-full font-black py-2.5 rounded-xl shadow-sm transition active:scale-95 text-xs tracking-wider uppercase flex items-center justify-center gap-1.5 ${inwardWaMap[ticket.ticketId] ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-green-500 hover:bg-green-600 text-white'}`}
+                                >
+                                  <span>{inwardWaMap[ticket.ticketId] ? '✅' : '📲'}</span>
+                                  {inwardWaMap[ticket.ticketId] ? 'WhatsApp Sent (Resend)' : '1. Send Inward WhatsApp (Mandatory)'}
+                                </button>
+                                <button
+                                  onClick={() => handleMarkInwarded(ticket)}
                                   disabled={processingId === ticket.ticketId}
                                   className="w-full bg-blue-600 hover:bg-blue-700 text-white font-black py-3 rounded-xl shadow-md transition active:scale-95 text-xs tracking-wider uppercase"
                                 >
-                                  {processingId === ticket.ticketId ? "Processing..." : "📥 Mark As Inwarded"}
-                                </button>
-                                <button
-                                  onClick={() => sendInwardWhatsApp(ticket)}
-                                  className="w-full bg-green-500 hover:bg-green-600 text-white font-black py-2.5 rounded-xl shadow-sm transition active:scale-95 text-xs tracking-wider uppercase flex items-center justify-center gap-1.5"
-                                >
-                                  <span>📲</span> WhatsApp Dealer (Inward Update)
+                                  {processingId === ticket.ticketId ? "Processing..." : "2. 📥 Mark As Inwarded"}
                                 </button>
                               </div>
                             )}
@@ -1190,8 +1243,18 @@ try {
                             {ticket.status && ticket.status.indexOf("Testing") !== -1 && (
                               <div>
                                 {ticket.status.indexOf("Rejected") !== -1 ? (
-                                  <div className="bg-red-100 p-2 rounded-lg text-xs font-bold text-red-800 mb-2 text-center border border-red-200">
-                                    QC Failed: {ticket.qcRemarks}
+                                  <div className="space-y-2 mb-2">
+                                    <div className="bg-red-100 p-2 rounded-lg text-xs font-bold text-red-800 text-center border border-red-200">
+                                      QC Failed: {ticket.qcRemarks}
+                                    </div>
+                                    {ticket.phone && (
+                                      <button
+                                        onClick={() => sendRejectionWhatsApp(ticket, ticket.qcRemarks)}
+                                        className="w-full bg-green-500 hover:bg-green-600 text-white font-black py-2 rounded-xl text-[11px] uppercase shadow-sm flex items-center justify-center gap-1.5"
+                                      >
+                                        <span>📲</span> Send Rejection on WhatsApp
+                                      </button>
+                                    )}
                                   </div>
                                 ) : (
                                   <div className="bg-green-100 p-2 rounded-lg text-xs font-bold text-green-800 mb-2 text-center border border-green-200">
@@ -1218,9 +1281,9 @@ try {
                                   </button>
                                   <button
                                     onClick={() => sendPavtiWhatsApp(ticket)}
-                                    className="bg-green-500 hover:bg-green-600 text-white text-[11px] font-black py-2.5 px-3 rounded-xl shadow-sm transition active:scale-95"
+                                    className={`text-[11px] font-black py-2.5 px-3 rounded-xl shadow-sm transition active:scale-95 ${scData.pavtiWaSent ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-green-500 hover:bg-green-600 text-white'}`}
                                   >
-                                    📲 Send Pavti WA
+                                    {scData.pavtiWaSent ? '✅ Pavti WA Sent' : '📲 Send Pavti WA*'}
                                   </button>
                                 </div>
                                 <button
@@ -1245,14 +1308,24 @@ try {
                             <div className="text-xs text-slate-600 italic">
                               {ticket.resolutionDetails || ticket.qcRemarks || "Closed."}
                             </div>
-                            {setProof.invoicePhoto && (
-                              <button
-                                onClick={() => setZoomedPhoto({ url: setProof.invoicePhoto, thumbUrl: setProof.invoicePhoto, label: `Invoice Proof - ${ticket.ticketId}` })}
-                                className="mt-1 inline-flex items-center gap-1 text-[10px] bg-blue-100 text-blue-800 font-black px-2.5 py-1 rounded-lg"
-                              >
-                                🧾 View Invoice Photo
-                              </button>
-                            )}
+                            <div className="flex flex-wrap gap-2 pt-1">
+                              {setProof.invoicePhoto && (
+                                <button
+                                  onClick={() => setZoomedPhoto({ url: setProof.invoicePhoto, thumbUrl: setProof.invoicePhoto, label: `Invoice Proof - ${ticket.ticketId}` })}
+                                  className="inline-flex items-center gap-1 text-[10px] bg-blue-100 text-blue-800 font-black px-2.5 py-1 rounded-lg"
+                                >
+                                  🧾 View Invoice Photo
+                                </button>
+                              )}
+                              {ticket.status && ticket.status.indexOf("Rejected") !== -1 && ticket.phone && (
+                                <button
+                                  onClick={() => sendRejectionWhatsApp(ticket, ticket.resolutionDetails || ticket.qcRemarks)}
+                                  className="inline-flex items-center gap-1 text-[10px] bg-green-500 hover:bg-green-600 text-white font-black px-2.5 py-1 rounded-lg"
+                                >
+                                  📲 Send Rejection WA
+                                </button>
+                              )}
+                            </div>
                           </div>
                         )}
                       </div>
