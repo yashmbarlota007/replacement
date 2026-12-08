@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+﻿﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -203,6 +203,7 @@ try {
     const [qcModalTicket, setQcModalTicket] = useState(null);
     const [qcChecklist, setQcChecklist] = useState([]);
     const [qcProblemNote, setQcProblemNote] = useState("");
+    const [qcError, setQcError] = useState("");
 
     // Settlement Modal States
     const [showResolveModal, setShowResolveModal] = useState(null);
@@ -368,6 +369,7 @@ try {
       setQcModalTicket(ticket);
       setQcChecklist([]);
       setQcProblemNote("");
+      setQcError("");
     };
 
     const toggleQcCheck = (item) => {
@@ -376,9 +378,11 @@ try {
 
     const submitQcDecision = (isApproved) => {
       if (!qcModalTicket) return;
-      if (!isApproved && qcChecklist.length === 0 && !qcProblemNote.trim()) {
-        return alert("Reject karne ke liye checklist tick karein ya problem likhein!");
+      if (!qcProblemNote.trim()) {
+        setQcError("⚠️ Problem Kya Hai? Likna mandatory hai! Pehle issue / details likhein.");
+        return;
       }
+      setQcError("");
       const status = isApproved ? "Testing (Approved)" : "Testing (Rejected)";
       const checksText = qcChecklist.length > 0 ? "Checklist: [" + qcChecklist.join(", ") + "]" : "Checklist: None";
       const noteText = qcProblemNote.trim() ? " | Problem: " + qcProblemNote.trim() : "";
@@ -1381,15 +1385,18 @@ try {
 
                 <div>
                   <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">
-                    Problem Kya Hai? (Write Issue / Rejection Details)
+                    Problem Kya Hai? (Write Issue / Rejection Details) <span className="text-red-600">* Mandatory</span>
                   </label>
                   <textarea
                     rows="3"
                     value={qcProblemNote}
-                    onChange={(e) => setQcProblemNote(e.target.value)}
-                    placeholder="Yahan likhein product me exact kya problem hai..."
-                    className="w-full bg-slate-50 p-3 rounded-xl border border-slate-200 outline-none font-bold text-sm text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                    onChange={(e) => { setQcProblemNote(e.target.value); if (qcError) setQcError(""); }}
+                    placeholder="Yahan likhein product me exact kya problem hai (Mandatory)..."
+                    className={`w-full bg-slate-50 p-3 rounded-xl border outline-none font-bold text-sm text-slate-800 focus:ring-2 focus:ring-indigo-500 ${qcError ? 'border-red-500 ring-2 ring-red-200' : 'border-slate-200'}`}
                   />
+                  {qcError && (
+                    <p className="text-xs font-black text-red-600 mt-1.5">{qcError}</p>
+                  )}
                 </div>
 
                 <div className="flex gap-3 pt-2">
