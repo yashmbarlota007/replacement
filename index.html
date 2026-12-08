@@ -50,6 +50,84 @@ try {
   const { useState, useEffect, useMemo } = React;
   const API_URL = "https://script.google.com/macros/s/AKfycbzAOHk0S_fwB_bBW43qqyBxBcvgMDsdL3MARTAVMNuHJVrYF44gWz13wCc1dR1aIdrq_g/exec";
 
+  const QC_CHECKLIST_OPTIONS = [
+    "Damage",
+    "Charging Issue",
+    "Sound Check",
+    "Connect",
+    "Battery Backup"
+  ];
+
+  // Helper to format 10-digit Indian phone for wa.me
+  const formatWaPhone = (phone) => {
+    const digits = String(phone || '').replace(/\D/g, '');
+    if (!digits) return '';
+    return digits.length === 10 ? '91' + digits : digits;
+  };
+
+  // Helper to compress uploaded image to base64 data URL
+  const compressImageToDataUrl = (file, maxW = 1000, quality = 0.75) => {
+    return new Promise((resolve, reject) => {
+      if (!file) return reject(new Error("No file selected"));
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("File read error"));
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onerror = () => resolve(e.target.result);
+        img.onload = () => {
+          try {
+            let w = img.width;
+            let h = img.height;
+            if (w > maxW) {
+              h = Math.round((h * maxW) / w);
+              w = maxW;
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#FFFFFF';
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL('image/jpeg', quality));
+          } catch (err) {
+            resolve(e.target.result);
+          }
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    });
+  };
+
+  // Helper to read audio file as data URL
+  const readFileAsDataUrl = (file) => {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error("Audio read failed"));
+      reader.onload = (e) => resolve(e.target.result);
+      reader.readAsDataURL(file);
+    });
+  };
+
+  // LocalStorage helpers for Service Center & Proof metadata
+  const loadLocalMap = (key) => {
+    try {
+      const raw = localStorage.getItem(key);
+      return raw ? JSON.parse(raw) : {};
+    } catch (e) {
+      return {};
+    }
+  };
+
+  const saveLocalMap = (key, data) => {
+    try {
+      localStorage.setItem(key, JSON.stringify(data));
+    } catch (e) {
+      console.warn("Storage limit reached:", e);
+    }
+  };
+
   // Helper to extract Google Drive file ID
   const getFileId = (url) => {
     if (!url || typeof url !== 'string') return null;
@@ -121,14 +199,39 @@ try {
     const [searchQuery, setSearchQuery] = useState("");
     const [processingId, setProcessingId] = useState(null);
 
+    // QC Checklist Modal States
+    const [qcModalTicket, setQcModalTicket] = useState(null);
+    const [qcChecklist, setQcChecklist] = useState([]);
+    const [qcProblemNote, setQcProblemNote] = useState("");
+
+    // Settlement Modal States
     const [showResolveModal, setShowResolveModal] = useState(null);
     const [resolveType, setResolveType] = useState("");
+    const [cnNumber, setCnNumber] = useState("");
     const [resolveDetails, setResolveDetails] = useState("");
+    const [invoicePhoto, setInvoicePhoto] = useState(null);
+
+    // Service Center Detail States (persisted locally + synced to sheet on status updates)
+    const [scMap, setScMap] = useState(() => loadLocalMap("ym_service_center_map_v1"));
+    const [settlementProofMap, setSettlementProofMap] = useState(() => loadLocalMap("ym_settlement_proof_v1"));
+    const [scModalTicket, setScModalTicket] = useState(null);
+    const [scForm, setScForm] = useState({
+      product: "",
+      receivedBy: "",
+      pavtiPhoto: "",
+      complaintNo: "",
+      pavtiDate: "",
+      replacementReceived: false,
+      dealerProofPhoto: "",
+      callRecording: "",
+      callRecordingName: "",
+      callCount: 0
+    });
 
     const [zoomedPhoto, setZoomedPhoto] = useState(null);
 
     useEffect(() => {
-      fetchTickets();
+      fetchTickets(0);
     }, []);
 
     const fetchTickets = (retryCount = 0) => {
@@ -178,8 +281,8 @@ try {
       });
     };
 
-    const updateStatus = (ticket, newStatus, extraPayload) => {
-      if (!window.confirm("Mark ticket " + ticket.ticketId + " as " + newStatus + "?")) return;
+    const updateStatus = (ticket, newStatus, extraPayload, skipConfirm = false) => {
+      if (!skipConfirm && !window.confirm("Mark ticket " + ticket.ticketId + " as " + newStatus + "?")) return;
       setProcessingId(ticket.ticketId);
 
       let payload = {
@@ -202,12 +305,14 @@ try {
       .then(res => res.json())
       .then(res => {
         if (res.success) {
-          fetchTickets();
+          fetchTickets(0);
         } else {
           alert(res.message);
         }
         setProcessingId(null);
         setShowResolveModal(null);
+        setQcModalTicket(null);
+        setScModalTicket(null);
       })
       .catch(err => {
         alert("Failed to update status: " + err.message);
@@ -215,21 +320,69 @@ try {
       });
     };
 
-    const handleQC = (ticket, isApproved) => {
-      const status = isApproved ? "Testing (Approved)" : "Testing (Rejected)";
-      let qcRemarks = "";
-      if (!isApproved) {
-        qcRemarks = window.prompt("Reason for Rejection:");
-        if (!qcRemarks) return;
-      } else {
-        qcRemarks = "Defect verified. Approved for replacement.";
+    // Pending Inward WhatsApp Notification to Dealer
+    const sendInwardWhatsApp = (ticket) => {
+      const waPhone = formatWaPhone(ticket.phone);
+      if (!waPhone) return alert("Dealer phone number missing!");
+      const msg = `*🎫 YASH MARKETING - REPLACEMENT RECEIVED*\n\n` +
+        `Namaste *${ticket.shopName}*,\n` +
+        `Aapka replacement / help ticket *${ticket.ticketId}* hamare paas inward (receive) ho gaya hai.\n\n` +
+        `*Product:* ${ticket.productName}\n` +
+        `*Status:* Received at Yash Marketing\n\n` +
+        `Aage ki QC checking ke baad aapko update bheja jayega.\nThank you!`;
+      window.open(`https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`, '_blank');
+    };
+
+    // Open QC Modal
+    const openQcModal = (ticket) => {
+      setQcModalTicket(ticket);
+      setQcChecklist([]);
+      setQcProblemNote("");
+    };
+
+    const toggleQcCheck = (item) => {
+      setQcChecklist(prev => prev.includes(item) ? prev.filter(x => x !== item) : [...prev, item]);
+    };
+
+    const submitQcDecision = (isApproved) => {
+      if (!qcModalTicket) return;
+      if (!isApproved && qcChecklist.length === 0 && !qcProblemNote.trim()) {
+        return alert("Reject karne ke liye checklist tick karein ya problem likhein!");
       }
-      updateStatus(ticket, status, { qcRemarks: qcRemarks });
+      const status = isApproved ? "Testing (Approved)" : "Testing (Rejected)";
+      const checksText = qcChecklist.length > 0 ? "Checklist: [" + qcChecklist.join(", ") + "]" : "Checklist: None";
+      const noteText = qcProblemNote.trim() ? " | Problem: " + qcProblemNote.trim() : "";
+      const qcRemarks = (isApproved ? "QC Passed - " : "QC Rejected - ") + checksText + noteText;
+
+      updateStatus(qcModalTicket, status, { qcRemarks }, true);
+    };
+
+    // Open Settlement Modal
+    const openResolveModal = (ticket) => {
+      setShowResolveModal(ticket);
+      setResolveType("");
+      setCnNumber("");
+      setResolveDetails("");
+      setInvoicePhoto(null);
+    };
+
+    const handleInvoicePhotoUpload = async (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      try {
+        const dataUrl = await compressImageToDataUrl(file, 1000, 0.75);
+        setInvoicePhoto(dataUrl);
+      } catch (err) {
+        alert("Invoice photo upload failed: " + err.message);
+      }
     };
 
     const handleResolveSubmit = () => {
-      if (!resolveType || !resolveDetails) {
-        return alert("Please fill all details!");
+      if (!resolveType) {
+        return alert("Please select Resolution Type!");
+      }
+      if (!cnNumber.trim() && !resolveDetails.trim()) {
+        return alert("Please enter CN Number or Settlement Details!");
       }
 
       let finalStatus = "Resolved";
@@ -238,14 +391,128 @@ try {
       else if (resolveType === "Replacement Dispatched") finalStatus = "Approved - Replacement Dispatched";
       else if (resolveType === "Sent to Brand Service Center") finalStatus = "Sent to Brand Service Center";
 
+      const combinedDetails = [
+        cnNumber.trim() ? `CN No: ${cnNumber.trim()}` : "",
+        resolveDetails.trim(),
+        invoicePhoto ? "[Invoice Photo Attached]" : ""
+      ].filter(Boolean).join(" | ");
+
+      if (invoicePhoto || cnNumber.trim()) {
+        const updatedProof = {
+          ...settlementProofMap,
+          [showResolveModal.ticketId]: {
+            cnNumber: cnNumber.trim(),
+            invoicePhoto: invoicePhoto || null,
+            savedAt: new Date().toISOString()
+          }
+        };
+        setSettlementProofMap(updatedProof);
+        saveLocalMap("ym_settlement_proof_v1", updatedProof);
+      }
+
       updateStatus(showResolveModal, finalStatus, {
         resolutionType: resolveType,
-        resolutionDetails: resolveDetails
+        resolutionDetails: combinedDetails,
+        cnNumber: cnNumber.trim(),
+        invoicePhoto: invoicePhoto || ""
+      }, true);
+    };
+
+    // Service Center Helpers
+    const isServiceCenterTicket = (t) => {
+      if (t.status === "Sent to Brand Service Center") return true;
+      if (t.resolutionType === "Sent to Brand Service Center" && t.status !== "Approved - Replacement Dispatched") return true;
+      if (t.status === "Resolved" && t.brandRtoStatus === "Pending") return true;
+      return false;
+    };
+
+    const openScModal = (ticket) => {
+      const existing = scMap[ticket.ticketId] || {};
+      setScModalTicket(ticket);
+      setScForm({
+        product: existing.product || ticket.productName || "",
+        receivedBy: existing.receivedBy || "",
+        pavtiPhoto: existing.pavtiPhoto || "",
+        complaintNo: existing.complaintNo || "",
+        pavtiDate: existing.pavtiDate || new Date().toISOString().slice(0, 10),
+        replacementReceived: !!existing.replacementReceived,
+        dealerProofPhoto: existing.dealerProofPhoto || "",
+        callRecording: existing.callRecording || "",
+        callRecordingName: existing.callRecordingName || "",
+        callCount: existing.callCount || 0
       });
     };
 
-    const handleRTO = (ticket) => {
-      updateStatus(ticket, ticket.status, { brandRtoStatus: "Sent to Brand" });
+    const saveScFormLocally = (ticketId, formObj) => {
+      const next = { ...scMap, [ticketId]: formObj };
+      setScMap(next);
+      saveLocalMap("ym_service_center_map_v1", next);
+    };
+
+    const handleScSave = () => {
+      if (!scModalTicket) return;
+      saveScFormLocally(scModalTicket.ticketId, scForm);
+      setScModalTicket(null);
+    };
+
+    const handleScCallDealer = (ticket) => {
+      const existing = scMap[ticket.ticketId] || {
+        product: ticket.productName || "",
+        receivedBy: "",
+        pavtiPhoto: "",
+        complaintNo: "",
+        pavtiDate: "",
+        replacementReceived: false,
+        dealerProofPhoto: "",
+        callRecording: "",
+        callRecordingName: "",
+        callCount: 0
+      };
+      const updated = { ...existing, callCount: (existing.callCount || 0) + 1 };
+      saveScFormLocally(ticket.ticketId, updated);
+      if (scModalTicket && scModalTicket.ticketId === ticket.ticketId) {
+        setScForm(updated);
+      }
+      if (ticket.phone) {
+        window.location.href = `tel:${ticket.phone}`;
+      }
+    };
+
+    const sendPavtiWhatsApp = (ticket, formOverride = null) => {
+      const waPhone = formatWaPhone(ticket.phone);
+      if (!waPhone) return alert("Dealer phone number missing!");
+      const d = formOverride || scMap[ticket.ticketId] || {};
+      const msg = `*🏢 YASH MARKETING - SERVICE CENTER PAVTI UPDATE*\n\n` +
+        `Namaste *${ticket.shopName}*,\n` +
+        `Aapke ticket *${ticket.ticketId}* ko Brand Service Center bheja gaya hai.\n\n` +
+        `*Product:* ${d.product || ticket.productName}\n` +
+        `*Received By:* ${d.receivedBy || "Service Center"}\n` +
+        `*Complaint No:* ${d.complaintNo || "Pending"}\n` +
+        `*Pavti Date:* ${d.pavtiDate || getTodayString()}\n` +
+        `*Replacement Received:* ${d.replacementReceived ? "✅ Yes (Received)" : "⏳ In Process"}\n\n` +
+        `Kisi bhi jaankari ke liye sampark karein.\n- Yash Marketing`;
+      window.open(`https://wa.me/${waPhone}?text=${encodeURIComponent(msg)}`, '_blank');
+    };
+
+    const handleReplaceToDealerReceive = (ticket) => {
+      const d = scMap[ticket.ticketId] || {};
+      if (!window.confirm(`Confirm Replace to Dealer Receive for ${ticket.ticketId}?`)) return;
+      const updated = { ...d, replacementReceived: true };
+      saveScFormLocally(ticket.ticketId, updated);
+      const summary = [
+        "Replacement Received by Dealer",
+        d.complaintNo ? `Complaint#: ${d.complaintNo}` : "",
+        d.receivedBy ? `Receiver: ${d.receivedBy}` : "",
+        d.pavtiDate ? `Pavti Date: ${d.pavtiDate}` : "",
+        `Calls: ${d.callCount || 0}`,
+        d.dealerProofPhoto ? "[Dealer Proof Attached]" : ""
+      ].filter(Boolean).join(" | ");
+
+      updateStatus(ticket, "Approved - Replacement Dispatched", {
+        resolutionType: "Replacement Dispatched",
+        resolutionDetails: summary,
+        brandRtoStatus: "Received by Dealer"
+      }, true);
     };
 
     const filteredTickets = useMemo(() => {
@@ -256,16 +523,15 @@ try {
         filtered = tickets.filter(t => t.status === "Inwarded" || t.status === "Pickup Scheduled");
       } else if (activeTab === "Testing") {
         filtered = tickets.filter(t => t.status && t.status.indexOf("Testing") !== -1);
-      } else if (activeTab === "RTO") {
-        filtered = tickets.filter(t => t.status === "Sent to Brand Service Center" || (t.status === "Resolved" && t.brandRtoStatus === "Pending"));
+      } else if (activeTab === "ServiceCenter") {
+        filtered = tickets.filter(t => isServiceCenterTicket(t));
       } else if (activeTab === "Closed") {
         filtered = tickets.filter(t =>
           t.status !== "Raised" &&
           t.status !== "Inwarded" &&
           t.status !== "Pickup Scheduled" &&
           (t.status ? t.status.indexOf("Testing") === -1 : true) &&
-          t.status !== "Sent to Brand Service Center" &&
-          !(t.status === "Resolved" && t.brandRtoStatus === "Pending")
+          !isServiceCenterTicket(t)
         );
       }
 
@@ -305,15 +571,15 @@ try {
 
       let metrics = {
         raisedToday: 0, resolvedToday: 0, totalTATDays: 0, tatCount: 0,
-        pendingInward: 0, pendingQC: 0, pendingSettlement: 0, pendingRTO: 0, redFlags: 0,
+        pendingInward: 0, pendingQC: 0, pendingSettlement: 0, pendingServiceCenter: 0, redFlags: 0,
         qcPassedToday: 0, qcRejectedToday: 0, cnIssuedToday: 0, replacementsDispatchedToday: 0, itemsReturnedToday: 0,
         brandsToday: [], skusToday: [], defectsToday: [], dealersToday: [], allRejectedDealers: []
       };
 
       tickets.forEach(t => {
+        const isSC = isServiceCenterTicket(t);
         const isClosed = t.status !== "Raised" && t.status !== "Inwarded" && t.status !== "Pickup Scheduled" &&
-          (t.status ? t.status.indexOf("Testing") === -1 : true) && t.status !== "Sent to Brand Service Center" &&
-          !(t.status === "Resolved" && t.brandRtoStatus === "Pending");
+          (t.status ? t.status.indexOf("Testing") === -1 : true) && !isSC;
 
         if (t.date === todayStr) {
           metrics.raisedToday++;
@@ -346,7 +612,7 @@ try {
         if (t.status === "Raised") metrics.pendingInward++;
         if (t.status === "Inwarded" || t.status === "Pickup Scheduled") metrics.pendingQC++;
         if (t.status && t.status.indexOf("Testing") !== -1) metrics.pendingSettlement++;
-        if (t.status === "Sent to Brand Service Center" || (t.status === "Resolved" && t.brandRtoStatus === "Pending")) metrics.pendingRTO++;
+        if (isSC) metrics.pendingServiceCenter++;
 
         if (!isClosed && t.rawDate) {
           let ageDays = (nowMs - t.rawDate) / (1000 * 3600 * 24);
@@ -382,7 +648,7 @@ try {
         },
         bottlenecks: {
           inward: metrics.pendingInward, qc: metrics.pendingQC,
-          settlement: metrics.pendingSettlement, rto: metrics.pendingRTO, redFlags: metrics.redFlags
+          settlement: metrics.pendingSettlement, serviceCenter: metrics.pendingServiceCenter, redFlags: metrics.redFlags
         },
         qc: {
           passed: metrics.qcPassedToday, rejected: metrics.qcRejectedToday,
@@ -414,11 +680,11 @@ try {
         "⏳ Pending Inward: *" + d.bottlenecks.inward + "*\n" +
         "🔍 Pending QC (Testing): *" + d.bottlenecks.qc + "*\n" +
         "💰 Pending Settlement: *" + d.bottlenecks.settlement + "*\n" +
-        "🏢 Pending Brand (RTO): *" + d.bottlenecks.rto + "*\n" +
+        "🏢 Service Center Detail: *" + d.bottlenecks.serviceCenter + "*\n" +
         "🚩 Red Flags (>7 Days Old): *" + d.bottlenecks.redFlags + "*\n\n" +
         "*🛡️ QC & OUTCOMES*\n" +
         "✅ QC Passed: *" + d.qc.passed + "*\n" +
-        "❌ QC Rejected: *" + d.qc.rejected + " (" + d.qc.rejectionRate + "%)\n" +
+        "❌ QC Rejected: *" + d.qc.rejected + " (" + d.qc.rejectionRate + "%)*\n" +
         "💵 Credit Notes Issued: *" + d.qc.cnIssued + "*\n" +
         "📦 Replacements Dispatched: *" + d.qc.replaced + "*\n" +
         "↩️ Returned to Dealer: *" + d.qc.returned + "*\n\n" +
@@ -435,8 +701,8 @@ try {
       { id: "Raised", label: "⏳ Pending Inward", count: tickets.filter(t => t.status === "Raised").length },
       { id: "Inwarded", label: "🔍 Pending QC", count: tickets.filter(t => t.status === "Inwarded" || t.status === "Pickup Scheduled").length },
       { id: "Testing", label: "⚖️ Settlement", count: tickets.filter(t => t.status && t.status.indexOf("Testing") !== -1).length },
-      { id: "RTO", label: "🏢 Brand Claims", count: tickets.filter(t => t.status === "Sent to Brand Service Center" || (t.status === "Resolved" && t.brandRtoStatus === "Pending")).length },
-      { id: "Closed", label: "📁 History", count: tickets.filter(t => t.status !== "Raised" && t.status !== "Inwarded" && t.status !== "Pickup Scheduled" && (t.status ? t.status.indexOf("Testing") === -1 : true) && t.status !== "Sent to Brand Service Center" && !(t.status === "Resolved" && t.brandRtoStatus === "Pending")).length }
+      { id: "ServiceCenter", label: "🏢 Service Center Detail", count: tickets.filter(t => isServiceCenterTicket(t)).length },
+      { id: "Closed", label: "📁 History", count: tickets.filter(t => t.status !== "Raised" && t.status !== "Inwarded" && t.status !== "Pickup Scheduled" && (t.status ? t.status.indexOf("Testing") === -1 : true) && !isServiceCenterTicket(t)).length }
     ];
 
     return (
@@ -532,8 +798,8 @@ try {
                     <span className="bg-purple-100 text-purple-800 font-black text-xs px-2.5 py-1 rounded-full">{eodData.bottlenecks.settlement}</span>
                   </div>
                   <div className="flex justify-between items-center p-3 bg-slate-50 rounded-xl border border-slate-100">
-                    <span className="font-bold text-slate-700 text-sm">Brand Claims</span>
-                    <span className="bg-indigo-100 text-indigo-800 font-black text-xs px-2.5 py-1 rounded-full">{eodData.bottlenecks.rto}</span>
+                    <span className="font-bold text-slate-700 text-sm">Service Center Detail</span>
+                    <span className="bg-indigo-100 text-indigo-800 font-black text-xs px-2.5 py-1 rounded-full">{eodData.bottlenecks.serviceCenter}</span>
                   </div>
                   <div className="flex justify-between items-center p-3 bg-red-50 rounded-xl border border-red-100">
                     <span className="font-bold text-red-700 text-sm">Red Flags (&gt;7 Days Old)</span>
@@ -643,6 +909,8 @@ try {
                 {filteredTickets.map((ticket) => {
                   const items = parseTicketItems(ticket.productName);
                   const photoUrls = getPhotoList(ticket.mediaUrl);
+                  const scData = scMap[ticket.ticketId] || {};
+                  const setProof = settlementProofMap[ticket.ticketId] || {};
 
                   return (
                     <div
@@ -659,17 +927,20 @@ try {
                             <h3 className="font-black text-lg text-slate-900 leading-tight break-words whitespace-normal">
                               {ticket.shopName}
                             </h3>
-                            <div className="flex items-center gap-2 mt-2">
+                            <div className="flex flex-wrap items-center gap-2 mt-2">
                               <p className="text-xs font-bold text-slate-500">
                                 {ticket.date} • {ticket.phone}
                               </p>
                               {ticket.phone && (
-                                <a
-                                  href={`tel:${ticket.phone}`}
-                                  className="inline-flex items-center gap-1 bg-green-100 hover:bg-green-200 text-green-700 px-2 py-0.5 rounded-full text-[10px] font-black transition"
+                                <button
+                                  onClick={() => activeTab === "ServiceCenter" ? handleScCallDealer(ticket) : (window.location.href = `tel:${ticket.phone}`)}
+                                  className="inline-flex items-center gap-1 bg-green-100 hover:bg-green-200 text-green-700 px-2.5 py-0.5 rounded-full text-[10px] font-black transition cursor-pointer"
                                 >
-                                  <span>📞</span> CALL
-                                </a>
+                                  <span>📞</span> CALL DEALER
+                                  {activeTab === "ServiceCenter" && (scData.callCount || 0) > 0 && (
+                                    <span className="ml-1 bg-green-700 text-white px-1.5 rounded-full">{scData.callCount}</span>
+                                  )}
+                                </button>
                               )}
                             </div>
                           </div>
@@ -773,6 +1044,64 @@ try {
                             </div>
                           )}
 
+                          {/* Service Center Detail Summary Box */}
+                          {activeTab === "ServiceCenter" && (
+                            <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-3 mb-3 space-y-2">
+                              <div className="flex items-center justify-between">
+                                <span className="text-[10px] font-black text-indigo-800 uppercase tracking-wider">
+                                  🏢 Service Center Tracking
+                                </span>
+                                <span className={`text-[10px] font-black px-2 py-0.5 rounded-full ${scData.replacementReceived ? 'bg-green-100 text-green-800' : 'bg-amber-100 text-amber-800'}`}>
+                                  {scData.replacementReceived ? '✅ Replacement Received' : '⏳ At Service Center'}
+                                </span>
+                              </div>
+                              <div className="grid grid-cols-2 gap-2 text-xs">
+                                <div>
+                                  <span className="text-[10px] font-bold text-slate-500 block">Received By</span>
+                                  <span className="font-bold text-slate-800">{scData.receivedBy || "Not set"}</span>
+                                </div>
+                                <div>
+                                  <span className="text-[10px] font-bold text-slate-500 block">Complaint No</span>
+                                  <span className="font-bold text-slate-800">{scData.complaintNo || "Not set"}</span>
+                                </div>
+                                <div>
+                                  <span className="text-[10px] font-bold text-slate-500 block">Pavti Date</span>
+                                  <span className="font-bold text-slate-800">{scData.pavtiDate || "Not set"}</span>
+                                </div>
+                                <div>
+                                  <span className="text-[10px] font-bold text-slate-500 block">Dealer Calls</span>
+                                  <span className="font-black text-indigo-700">{scData.callCount || 0} Calls</span>
+                                </div>
+                              </div>
+                              {(scData.pavtiPhoto || scData.dealerProofPhoto) && (
+                                <div className="flex gap-2 pt-1">
+                                  {scData.pavtiPhoto && (
+                                    <button
+                                      onClick={() => setZoomedPhoto({ url: scData.pavtiPhoto, thumbUrl: scData.pavtiPhoto, label: `Pavti Photo - ${ticket.ticketId}` })}
+                                      className="text-[10px] bg-white border border-indigo-200 text-indigo-700 font-black px-2.5 py-1 rounded-lg"
+                                    >
+                                      🧾 View Pavti Photo
+                                    </button>
+                                  )}
+                                  {scData.dealerProofPhoto && (
+                                    <button
+                                      onClick={() => setZoomedPhoto({ url: scData.dealerProofPhoto, thumbUrl: scData.dealerProofPhoto, label: `Dealer Receive Proof - ${ticket.ticketId}` })}
+                                      className="text-[10px] bg-white border border-green-200 text-green-700 font-black px-2.5 py-1 rounded-lg"
+                                    >
+                                      📦 Dealer Proof
+                                    </button>
+                                  )}
+                                </div>
+                              )}
+                              {scData.callRecording && (
+                                <div className="pt-1">
+                                  <span className="text-[10px] font-bold text-slate-500 block mb-1">🎙️ Call Recording ({scData.callRecordingName || "Audio"}):</span>
+                                  <audio controls src={scData.callRecording} className="w-full h-8" />
+                                </div>
+                              )}
+                            </div>
+                          )}
+
                           {/* Photos Gallery */}
                           {photoUrls.length > 0 && (
                             <div className="mb-3 pt-2 border-t border-slate-100">
@@ -830,32 +1159,32 @@ try {
                       {/* Card Actions Footer */}
                       <div>
                         {activeTab !== "Closed" && (
-                          <div className="pt-3 border-t border-slate-100">
+                          <div className="pt-3 border-t border-slate-100 space-y-2">
                             {ticket.status === "Raised" && (
-                              <button
-                                onClick={() => updateStatus(ticket, "Inwarded")}
-                                disabled={processingId === ticket.ticketId}
-                                className="w-full bg-blue-600 hover:bg-blue-700 text-white font-black py-3 rounded-xl shadow-md transition active:scale-95 text-xs tracking-wider uppercase"
-                              >
-                                {processingId === ticket.ticketId ? "Processing..." : "📥 Mark As Inwarded"}
-                              </button>
+                              <div className="flex flex-col gap-2">
+                                <button
+                                  onClick={() => updateStatus(ticket, "Inwarded")}
+                                  disabled={processingId === ticket.ticketId}
+                                  className="w-full bg-blue-600 hover:bg-blue-700 text-white font-black py-3 rounded-xl shadow-md transition active:scale-95 text-xs tracking-wider uppercase"
+                                >
+                                  {processingId === ticket.ticketId ? "Processing..." : "📥 Mark As Inwarded"}
+                                </button>
+                                <button
+                                  onClick={() => sendInwardWhatsApp(ticket)}
+                                  className="w-full bg-green-500 hover:bg-green-600 text-white font-black py-2.5 rounded-xl shadow-sm transition active:scale-95 text-xs tracking-wider uppercase flex items-center justify-center gap-1.5"
+                                >
+                                  <span>📲</span> WhatsApp Dealer (Inward Update)
+                                </button>
+                              </div>
                             )}
 
                             {(ticket.status === "Inwarded" || ticket.status === "Pickup Scheduled") && (
-                              <div className="flex gap-3">
-                                <button
-                                  onClick={() => handleQC(ticket, true)}
-                                  className="flex-1 bg-green-500 hover:bg-green-600 text-white font-black py-3 rounded-xl shadow-md transition active:scale-95 text-xs tracking-wider uppercase"
-                                >
-                                  ✅ QC PASS
-                                </button>
-                                <button
-                                  onClick={() => handleQC(ticket, false)}
-                                  className="flex-1 bg-red-500 hover:bg-red-600 text-white font-black py-3 rounded-xl shadow-md transition active:scale-95 text-xs tracking-wider uppercase"
-                                >
-                                  ❌ REJECT
-                                </button>
-                              </div>
+                              <button
+                                onClick={() => openQcModal(ticket)}
+                                className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-black py-3 rounded-xl shadow-md transition active:scale-95 text-xs tracking-wider uppercase flex items-center justify-center gap-2"
+                              >
+                                <span>🔍</span> Open QC Checklist &amp; Inspect
+                              </button>
                             )}
 
                             {ticket.status && ticket.status.indexOf("Testing") !== -1 && (
@@ -866,28 +1195,39 @@ try {
                                   </div>
                                 ) : (
                                   <div className="bg-green-100 p-2 rounded-lg text-xs font-bold text-green-800 mb-2 text-center border border-green-200">
-                                    QC Passed. Ready for Settlement.
+                                    {ticket.qcRemarks || "QC Passed. Ready for Settlement."}
                                   </div>
                                 )}
                                 <button
-                                  onClick={() => setShowResolveModal(ticket)}
+                                  onClick={() => openResolveModal(ticket)}
                                   className="w-full bg-slate-900 hover:bg-black text-white font-black py-3 rounded-xl shadow-md transition active:scale-95 text-xs tracking-wider uppercase"
                                 >
-                                  ⚖️ Finalize Settlement
+                                  ⚖️ Finalize Settlement (CN / Invoice)
                                 </button>
                               </div>
                             )}
 
-                            {(ticket.status === "Sent to Brand Service Center" || (ticket.status === "Resolved" && ticket.brandRtoStatus === "Pending")) && (
-                              <div className="flex justify-between items-center bg-slate-50 p-2 rounded-xl border border-slate-200">
-                                <div className="text-xs font-bold text-slate-500 ml-2">
-                                  Claim Status: <span className="text-amber-600 font-black">Pending</span>
+                            {activeTab === "ServiceCenter" && (
+                              <div className="space-y-2">
+                                <div className="grid grid-cols-2 gap-2">
+                                  <button
+                                    onClick={() => openScModal(ticket)}
+                                    className="bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-black py-2.5 px-3 rounded-xl shadow-sm transition active:scale-95"
+                                  >
+                                    ✏️ Edit SC / Pavti
+                                  </button>
+                                  <button
+                                    onClick={() => sendPavtiWhatsApp(ticket)}
+                                    className="bg-green-500 hover:bg-green-600 text-white text-[11px] font-black py-2.5 px-3 rounded-xl shadow-sm transition active:scale-95"
+                                  >
+                                    📲 Send Pavti WA
+                                  </button>
                                 </div>
                                 <button
-                                  onClick={() => handleRTO(ticket)}
-                                  className="bg-amber-500 hover:bg-amber-600 text-white text-[10px] font-black px-4 py-2 rounded-lg shadow-sm transition active:scale-95"
+                                  onClick={() => handleReplaceToDealerReceive(ticket)}
+                                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black py-3 rounded-xl shadow-md transition active:scale-95 uppercase tracking-wider"
                                 >
-                                  🏢 Dispatch To Brand
+                                  ✅ Replace to Dealer Receive
                                 </button>
                               </div>
                             )}
@@ -895,16 +1235,24 @@ try {
                         )}
 
                         {activeTab === "Closed" && (
-                          <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 mt-2">
+                          <div className="bg-slate-50 p-3 rounded-xl border border-slate-200 mt-2 space-y-1.5">
                             <span className="text-[10px] text-slate-500 font-black uppercase tracking-wider">
                               Final Resolution
                             </span>
-                            <div className="font-bold text-sm text-slate-900 mt-1">
+                            <div className="font-bold text-sm text-slate-900">
                               {ticket.resolutionType || ticket.status}
                             </div>
-                            <div className="text-xs text-slate-600 italic mt-1">
+                            <div className="text-xs text-slate-600 italic">
                               {ticket.resolutionDetails || ticket.qcRemarks || "Closed."}
                             </div>
+                            {setProof.invoicePhoto && (
+                              <button
+                                onClick={() => setZoomedPhoto({ url: setProof.invoicePhoto, thumbUrl: setProof.invoicePhoto, label: `Invoice Proof - ${ticket.ticketId}` })}
+                                className="mt-1 inline-flex items-center gap-1 text-[10px] bg-blue-100 text-blue-800 font-black px-2.5 py-1 rounded-lg"
+                              >
+                                🧾 View Invoice Photo
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
@@ -913,6 +1261,249 @@ try {
                 })}
               </div>
             )}
+          </div>
+        )}
+
+        {/* QC Checklist Modal */}
+        {qcModalTicket && (
+          <div className="fixed inset-0 bg-slate-900 bg-opacity-80 z-50 flex items-center justify-center p-4 animate-fade">
+            <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+              <div className="bg-indigo-900 p-4 flex justify-between items-center text-white">
+                <h3 className="font-black text-base">🔍 QC Checklist &amp; Inspection</h3>
+                <button onClick={() => setQcModalTicket(null)} className="text-indigo-200 hover:text-white font-black text-xl">✕</button>
+              </div>
+              <div className="p-5 overflow-y-auto space-y-4">
+                <div className="bg-slate-50 p-3 rounded-xl border border-slate-200">
+                  <div className="text-[10px] font-black text-slate-500 uppercase">{qcModalTicket.ticketId} • {qcModalTicket.shopName}</div>
+                  <div className="font-bold text-xs text-slate-900 mt-1">{qcModalTicket.productName}</div>
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-black uppercase text-slate-500 mb-2 block">
+                    Select Observed Problems (Tick Checklist)
+                  </label>
+                  <div className="grid grid-cols-1 gap-2">
+                    {QC_CHECKLIST_OPTIONS.map(opt => {
+                      const checked = qcChecklist.includes(opt);
+                      return (
+                        <label
+                          key={opt}
+                          onClick={() => toggleQcCheck(opt)}
+                          className={`flex items-center gap-3 p-3 rounded-xl border cursor-pointer transition-all ${
+                            checked ? 'bg-red-50 border-red-400 text-red-900' : 'bg-slate-50 border-slate-200 text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => {}}
+                            className="w-4 h-4 accent-red-600"
+                          />
+                          <span className="font-bold text-sm">{opt}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">
+                    Problem Kya Hai? (Write Issue / Rejection Details)
+                  </label>
+                  <textarea
+                    rows="3"
+                    value={qcProblemNote}
+                    onChange={(e) => setQcProblemNote(e.target.value)}
+                    placeholder="Yahan likhein product me exact kya problem hai..."
+                    className="w-full bg-slate-50 p-3 rounded-xl border border-slate-200 outline-none font-bold text-sm text-slate-800 focus:ring-2 focus:ring-indigo-500"
+                  />
+                </div>
+
+                <div className="flex gap-3 pt-2">
+                  <button
+                    onClick={() => submitQcDecision(false)}
+                    className="flex-1 bg-red-500 hover:bg-red-600 text-white font-black py-3.5 rounded-xl shadow-md transition active:scale-95 text-xs uppercase"
+                  >
+                    ❌ Reject
+                  </button>
+                  <button
+                    onClick={() => submitQcDecision(true)}
+                    className="flex-1 bg-green-500 hover:bg-green-600 text-white font-black py-3.5 rounded-xl shadow-md transition active:scale-95 text-xs uppercase"
+                  >
+                    ✅ QC Pass
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Service Center Detail Modal */}
+        {scModalTicket && (
+          <div className="fixed inset-0 bg-slate-900 bg-opacity-80 z-50 flex items-center justify-center p-4 animate-fade">
+            <div className="bg-white w-full max-w-lg rounded-2xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
+              <div className="bg-slate-900 p-4 flex justify-between items-center text-white">
+                <h3 className="font-black text-base">🏢 Service Center Detail</h3>
+                <button onClick={() => setScModalTicket(null)} className="text-slate-400 hover:text-white font-black text-xl">✕</button>
+              </div>
+              <div className="p-5 overflow-y-auto space-y-4">
+                <div className="flex items-center justify-between bg-slate-50 p-3 rounded-xl border border-slate-200">
+                  <div>
+                    <div className="text-[10px] font-black text-slate-500 uppercase">{scModalTicket.ticketId}</div>
+                    <div className="font-black text-sm text-slate-900">{scModalTicket.shopName}</div>
+                  </div>
+                  {scModalTicket.phone && (
+                    <button
+                      onClick={() => handleScCallDealer(scModalTicket)}
+                      className="bg-green-600 hover:bg-green-700 text-white font-black px-3 py-2 rounded-xl text-xs flex items-center gap-1.5 shadow"
+                    >
+                      <span>📞</span> Call Dealer ({scForm.callCount || 0})
+                    </button>
+                  )}
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Product</label>
+                  <input
+                    type="text"
+                    value={scForm.product}
+                    onChange={(e) => setScForm({ ...scForm, product: e.target.value })}
+                    className="w-full bg-slate-50 p-2.5 rounded-xl border border-slate-200 font-bold text-sm text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Receive (Kaun Receive Kar Raha Hai)</label>
+                    <input
+                      type="text"
+                      placeholder="Receiver Name"
+                      value={scForm.receivedBy}
+                      onChange={(e) => setScForm({ ...scForm, receivedBy: e.target.value })}
+                      className="w-full bg-slate-50 p-2.5 rounded-xl border border-slate-200 font-bold text-sm text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Complaint / Complete No.</label>
+                    <input
+                      type="text"
+                      placeholder="e.g., CMP-8921"
+                      value={scForm.complaintNo}
+                      onChange={(e) => setScForm({ ...scForm, complaintNo: e.target.value })}
+                      className="w-full bg-slate-50 p-2.5 rounded-xl border border-slate-200 font-bold text-sm text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Pavti Date</label>
+                    <input
+                      type="date"
+                      value={scForm.pavtiDate}
+                      onChange={(e) => setScForm({ ...scForm, pavtiDate: e.target.value })}
+                      className="w-full bg-slate-50 p-2.5 rounded-xl border border-slate-200 font-bold text-sm text-slate-800 outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Call Count</label>
+                    <div className="flex items-center gap-2 bg-slate-50 p-2 rounded-xl border border-slate-200">
+                      <span className="font-black text-sm text-slate-900 flex-1 text-center">{scForm.callCount || 0}</span>
+                      <button
+                        type="button"
+                        onClick={() => setScForm({ ...scForm, callCount: (scForm.callCount || 0) + 1 })}
+                        className="bg-slate-800 text-white text-xs font-black px-2.5 py-1 rounded-lg"
+                      >
+                        +1
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Pavti Photo Upload</label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={async (e) => {
+                      const f = e.target.files && e.target.files[0];
+                      if (f) {
+                        const url = await compressImageToDataUrl(f, 1000, 0.75);
+                        setScForm(prev => ({ ...prev, pavtiPhoto: url }));
+                      }
+                    }}
+                    className="w-full text-xs font-bold text-slate-600 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-black file:bg-indigo-50 file:text-indigo-700 hover:file:bg-indigo-100"
+                  />
+                  {scForm.pavtiPhoto && (
+                    <img src={scForm.pavtiPhoto} alt="Pavti Preview" className="mt-2 h-24 rounded-xl border border-slate-200 object-cover" />
+                  )}
+                </div>
+
+                <div className="bg-emerald-50 p-3 rounded-xl border border-emerald-200 space-y-3">
+                  <label className="flex items-center gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={scForm.replacementReceived}
+                      onChange={(e) => setScForm({ ...scForm, replacementReceived: e.target.checked })}
+                      className="w-4 h-4 accent-emerald-600"
+                    />
+                    <span className="font-black text-xs text-emerald-900 uppercase">Replacement Received (Dealer Delivery Proof)</span>
+                  </label>
+                  <div>
+                    <label className="text-[10px] font-black uppercase text-emerald-800 mb-1 block">Dealer Receive Proof Photo</label>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={async (e) => {
+                        const f = e.target.files && e.target.files[0];
+                        if (f) {
+                          const url = await compressImageToDataUrl(f, 1000, 0.75);
+                          setScForm(prev => ({ ...prev, dealerProofPhoto: url }));
+                        }
+                      }}
+                      className="w-full text-xs font-bold text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-black file:bg-white file:text-emerald-700"
+                    />
+                    {scForm.dealerProofPhoto && (
+                      <img src={scForm.dealerProofPhoto} alt="Dealer Proof" className="mt-2 h-20 rounded-xl border border-emerald-200 object-cover" />
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">🎙️ Call Recording Upload</label>
+                  <input
+                    type="file"
+                    accept="audio/*"
+                    onChange={async (e) => {
+                      const f = e.target.files && e.target.files[0];
+                      if (f) {
+                        const url = await readFileAsDataUrl(f);
+                        setScForm(prev => ({ ...prev, callRecording: url, callRecordingName: f.name }));
+                      }
+                    }}
+                    className="w-full text-xs font-bold text-slate-600 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-black file:bg-slate-100 file:text-slate-700"
+                  />
+                  {scForm.callRecording && (
+                    <audio controls src={scForm.callRecording} className="w-full mt-2 h-9" />
+                  )}
+                </div>
+
+                <div className="flex gap-2 pt-2">
+                  <button
+                    onClick={() => sendPavtiWhatsApp(scModalTicket, scForm)}
+                    className="flex-1 bg-green-500 hover:bg-green-600 text-white font-black py-3 rounded-xl text-xs uppercase shadow"
+                  >
+                    📲 Send Pavti WA
+                  </button>
+                  <button
+                    onClick={handleScSave}
+                    className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-black py-3 rounded-xl text-xs uppercase shadow"
+                  >
+                    💾 Save Details
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         )}
 
@@ -967,7 +1558,7 @@ try {
         {/* Settlement Modal */}
         {showResolveModal && (
           <div className="fixed inset-0 bg-slate-900 bg-opacity-80 z-50 flex items-center justify-center p-4 animate-fade">
-            <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl overflow-hidden">
+            <div className="bg-white w-full max-w-md rounded-2xl shadow-2xl overflow-hidden max-h-[92vh] flex flex-col">
               <div className="bg-slate-900 p-4 flex justify-between items-center text-white">
                 <h3 className="font-black text-lg">Finalize Settlement</h3>
                 <button
@@ -977,7 +1568,7 @@ try {
                   ✕
                 </button>
               </div>
-              <div className="p-6">
+              <div className="p-6 overflow-y-auto">
                 <p className="text-sm font-bold text-slate-600 mb-4">
                   Ticket: <span className="text-slate-900 font-black">{showResolveModal.ticketId}</span>
                 </p>
@@ -992,24 +1583,49 @@ try {
                   <option value="">-- Select Outcome --</option>
                   <option value="Credit Note Issued">Credit Note Issued (Ledger Updated)</option>
                   <option value="Replacement Dispatched">New Piece Dispatched</option>
-                  <option value="Sent to Brand Service Center">⏳ Send to Brand Service Center</option>
+                  <option value="Sent to Brand Service Center">🏢 Send to Brand Service Center</option>
                   <option value="Rejected & Returned">Rejected & Returned to Dealer</option>
                 </select>
+
                 <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">
-                  Details (CN Number, Notes)
+                  CN Number
+                </label>
+                <input
+                  type="text"
+                  value={cnNumber}
+                  onChange={(e) => setCnNumber(e.target.value)}
+                  placeholder="e.g., CN #1042"
+                  className="w-full bg-slate-50 p-3 rounded-xl border border-slate-200 outline-none font-bold text-sm text-slate-800 mb-4 focus:ring-2 focus:ring-blue-500"
+                />
+
+                <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">
+                  Invoice Photo (Proof)
+                </label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleInvoicePhotoUpload}
+                  className="w-full text-xs font-bold text-slate-600 mb-2 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-black file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
+                />
+                {invoicePhoto && (
+                  <img src={invoicePhoto} alt="Invoice Preview" className="mb-4 h-24 rounded-xl border border-slate-200 object-cover" />
+                )}
+
+                <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">
+                  Details / Notes
                 </label>
                 <input
                   type="text"
                   value={resolveDetails}
                   onChange={(e) => setResolveDetails(e.target.value)}
-                  placeholder="e.g., CN #1042 generated"
+                  placeholder="e.g., Settled with party ledger"
                   className="w-full bg-slate-50 p-3 rounded-xl border border-slate-200 outline-none font-bold text-sm text-slate-800 mb-6 focus:ring-2 focus:ring-blue-500"
                 />
                 <button
                   onClick={handleResolveSubmit}
                   className="w-full bg-green-500 hover:bg-green-600 text-white font-black py-4 rounded-xl shadow-lg transition active:scale-95 text-sm uppercase tracking-wider"
                 >
-                  Confirm & Close Ticket
+                  Confirm &amp; Close Ticket
                 </button>
               </div>
             </div>
