@@ -1,4 +1,4 @@
-﻿﻿﻿﻿﻿<!DOCTYPE html>
+﻿﻿﻿﻿﻿﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -469,10 +469,10 @@ try {
     };
 
     // Open Settlement Modal
-    const openResolveModal = (ticket) => {
+    const openResolveModal = (ticket, defaultType = "") => {
       const existingSc = { ...parseScFromResolutionDetails(ticket.resolutionDetails), ...(scMap[ticket.ticketId] || {}) };
       setShowResolveModal(ticket);
-      setResolveType("");
+      setResolveType(defaultType);
       setCnNumber("");
       setResolveDetails("");
       setInvoicePhoto(null);
@@ -1409,12 +1409,20 @@ try {
                                     {ticket.qcRemarks || "QC Passed. Ready for Settlement."}
                                   </div>
                                 )}
-                                <button
-                                  onClick={() => openResolveModal(ticket)}
-                                  className="w-full bg-slate-900 hover:bg-black text-white font-black py-3 rounded-xl shadow-md transition active:scale-95 text-xs tracking-wider uppercase"
-                                >
-                                  ⚖️ Finalize Settlement (CN / Invoice)
-                                </button>
+                                <div className="space-y-2">
+                                  <button
+                                    onClick={() => openResolveModal(ticket)}
+                                    className="w-full bg-slate-900 hover:bg-black text-white font-black py-3 rounded-xl shadow-md transition active:scale-95 text-xs tracking-wider uppercase"
+                                  >
+                                    ⚖️ Finalize Settlement (CN / Dispatch)
+                                  </button>
+                                  <button
+                                    onClick={() => openResolveModal(ticket, "Sent to Brand Service Center")}
+                                    className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-black py-3 rounded-xl shadow-md transition active:scale-95 text-xs tracking-wider uppercase"
+                                  >
+                                    🏢 Send to Brand Service Center
+                                  </button>
+                                </div>
                               </div>
                             )}
 
