@@ -1,4 +1,4 @@
-﻿﻿﻿﻿<!DOCTYPE html>
+﻿﻿﻿﻿﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -184,6 +184,26 @@ try {
     });
   };
 
+  // Parse Service Center details from backend resolutionDetails string
+  const parseScFromResolutionDetails = (details) => {
+    if (!details || typeof details !== 'string') return {};
+    const out = {};
+    const recMatch = details.match(/Receiver:\s*([^|]+)/i);
+    if (recMatch) out.receivedBy = recMatch[1].trim();
+    const cmpMatch = details.match(/Complaint#?:\s*([^|]+)/i);
+    if (cmpMatch) out.complaintNo = cmpMatch[1].trim();
+    const dateMatch = details.match(/Pavti Date:\s*([^|]+)/i);
+    if (dateMatch) out.pavtiDate = dateMatch[1].trim();
+    const prodMatch = details.match(/Product:\s*([^|]+)/i);
+    if (prodMatch) out.product = prodMatch[1].trim();
+    const callsMatch = details.match(/Calls:\s*(\d+)/i);
+    if (callsMatch) out.callCount = parseInt(callsMatch[1], 10) || 0;
+    if (/Replacement Received by Dealer/i.test(details) || /Replacement Received:\s*Yes/i.test(details)) {
+      out.replacementReceived = true;
+    }
+    return out;
+  };
+
   const getTodayString = () => {
     const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     const d = new Date();
@@ -215,6 +235,18 @@ try {
     const [cnNumber, setCnNumber] = useState("");
     const [resolveDetails, setResolveDetails] = useState("");
     const [invoicePhoto, setInvoicePhoto] = useState(null);
+    const [resolveScForm, setResolveScForm] = useState({
+      product: "",
+      receivedBy: "",
+      pavtiPhoto: "",
+      complaintNo: "",
+      pavtiDate: "",
+      replacementReceived: false,
+      dealerProofPhoto: "",
+      callRecording: "",
+      callRecordingName: "",
+      callCount: 0
+    });
 
     // Service Center Detail States (persisted locally + synced to sheet on status updates)
     const [scMap, setScMap] = useState(() => loadLocalMap("ym_service_center_map_v1"));
@@ -438,11 +470,24 @@ try {
 
     // Open Settlement Modal
     const openResolveModal = (ticket) => {
+      const existingSc = { ...parseScFromResolutionDetails(ticket.resolutionDetails), ...(scMap[ticket.ticketId] || {}) };
       setShowResolveModal(ticket);
       setResolveType("");
       setCnNumber("");
       setResolveDetails("");
       setInvoicePhoto(null);
+      setResolveScForm({
+        product: existingSc.product || ticket.productName || "",
+        receivedBy: existingSc.receivedBy || "",
+        pavtiPhoto: existingSc.pavtiPhoto || "",
+        complaintNo: existingSc.complaintNo || "",
+        pavtiDate: existingSc.pavtiDate || new Date().toISOString().slice(0, 10),
+        replacementReceived: !!existingSc.replacementReceived,
+        dealerProofPhoto: existingSc.dealerProofPhoto || "",
+        callRecording: existingSc.callRecording || "",
+        callRecordingName: existingSc.callRecordingName || "",
+        callCount: existingSc.callCount || 0
+      });
     };
 
     const handleInvoicePhotoUpload = async (e) => {
@@ -460,7 +505,14 @@ try {
       if (!resolveType) {
         return alert("Please select Resolution Type!");
       }
-      if (!cnNumber.trim() && !resolveDetails.trim()) {
+
+      const isScOutcome = resolveType === "Sent to Brand Service Center";
+
+      if (isScOutcome) {
+        if (!resolveScForm.receivedBy.trim() || !resolveScForm.complaintNo.trim()) {
+          return alert("Service Center ke liye Receiver Name aur Complaint No. bharna zaroori hai!");
+        }
+      } else if (!cnNumber.trim() && !resolveDetails.trim()) {
         return alert("Please enter CN Number or Settlement Details!");
       }
 
@@ -468,13 +520,35 @@ try {
       if (resolveType === "Rejected & Returned") finalStatus = "Rejected - Returned to Dealer";
       else if (resolveType === "Credit Note Issued") finalStatus = "Approved - Credit Note Raised";
       else if (resolveType === "Replacement Dispatched") finalStatus = "Approved - Replacement Dispatched";
-      else if (resolveType === "Sent to Brand Service Center") finalStatus = "Sent to Brand Service Center";
+      else if (isScOutcome) finalStatus = "Sent to Brand Service Center";
 
-      const combinedDetails = [
-        cnNumber.trim() ? `CN No: ${cnNumber.trim()}` : "",
-        resolveDetails.trim(),
-        invoicePhoto ? "[Invoice Photo Attached]" : ""
-      ].filter(Boolean).join(" | ");
+      let combinedDetails = "";
+      if (isScOutcome) {
+        combinedDetails = [
+          resolveScForm.product.trim() ? `Product: ${resolveScForm.product.trim()}` : "",
+          resolveScForm.receivedBy.trim() ? `Receiver: ${resolveScForm.receivedBy.trim()}` : "",
+          resolveScForm.complaintNo.trim() ? `Complaint#: ${resolveScForm.complaintNo.trim()}` : "",
+          resolveScForm.pavtiDate ? `Pavti Date: ${resolveScForm.pavtiDate}` : "",
+          `Calls: ${resolveScForm.callCount || 0}`,
+          resolveScForm.replacementReceived ? "Replacement Received: Yes" : "",
+          resolveDetails.trim(),
+          resolveScForm.pavtiPhoto ? "[Pavti Photo Attached]" : "",
+          resolveScForm.dealerProofPhoto ? "[Dealer Proof Attached]" : ""
+        ].filter(Boolean).join(" | ");
+
+        saveScFormLocally(showResolveModal.ticketId, {
+          ...resolveScForm,
+          product: resolveScForm.product.trim() || showResolveModal.productName || "",
+          receivedBy: resolveScForm.receivedBy.trim(),
+          complaintNo: resolveScForm.complaintNo.trim()
+        });
+      } else {
+        combinedDetails = [
+          cnNumber.trim() ? `CN No: ${cnNumber.trim()}` : "",
+          resolveDetails.trim(),
+          invoicePhoto ? "[Invoice Photo Attached]" : ""
+        ].filter(Boolean).join(" | ");
+      }
 
       if (invoicePhoto || cnNumber.trim()) {
         const updatedProof = {
@@ -510,7 +584,7 @@ try {
     };
 
     const openScModal = (ticket) => {
-      const existing = scMap[ticket.ticketId] || {};
+      const existing = { ...parseScFromResolutionDetails(ticket.resolutionDetails), ...(scMap[ticket.ticketId] || {}) };
       setScModalTicket(ticket);
       setScForm({
         product: existing.product || ticket.productName || "",
@@ -567,7 +641,7 @@ try {
         alert("Dealer phone number missing!");
         return false;
       }
-      const d = formOverride || scMap[ticket.ticketId] || {};
+      const d = formOverride || { ...parseScFromResolutionDetails(ticket.resolutionDetails), ...(scMap[ticket.ticketId] || {}) };
       const updated = { ...d, pavtiWaSent: true };
       saveScFormLocally(ticket.ticketId, updated);
       if (scModalTicket && scModalTicket.ticketId === ticket.ticketId) {
@@ -1006,7 +1080,7 @@ try {
                 {filteredTickets.map((ticket) => {
                   const items = parseTicketItems(ticket.productName);
                   const photoUrls = getPhotoList(ticket.mediaUrl);
-                  const scData = scMap[ticket.ticketId] || {};
+                  const scData = { ...parseScFromResolutionDetails(ticket.resolutionDetails), ...(scMap[ticket.ticketId] || {}) };
                   const setProof = settlementProofMap[ticket.ticketId] || {};
 
                   return (
@@ -1736,28 +1810,179 @@ try {
                   <option value="Sent to Brand Service Center">🏢 Send to Brand Service Center</option>
                 </select>
 
-                <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">
-                  CN Number
-                </label>
-                <input
-                  type="text"
-                  value={cnNumber}
-                  onChange={(e) => setCnNumber(e.target.value)}
-                  placeholder="e.g., CN #1042"
-                  className="w-full bg-slate-50 p-3 rounded-xl border border-slate-200 outline-none font-bold text-sm text-slate-800 mb-4 focus:ring-2 focus:ring-blue-500"
-                />
+                {resolveType === "Sent to Brand Service Center" ? (
+                  <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3.5 mb-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-black text-indigo-900 uppercase tracking-wider">
+                        🏢 Service Center Detail
+                      </span>
+                      {showResolveModal.phone && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const nextCount = (resolveScForm.callCount || 0) + 1;
+                            setResolveScForm(prev => ({ ...prev, callCount: nextCount }));
+                            window.location.href = `tel:${showResolveModal.phone}`;
+                          }}
+                          className="bg-green-600 hover:bg-green-700 text-white font-black px-2.5 py-1.5 rounded-lg text-[10px] flex items-center gap-1 shadow"
+                        >
+                          <span>📞</span> Call Dealer ({resolveScForm.callCount || 0})
+                        </button>
+                      )}
+                    </div>
 
-                <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">
-                  Invoice Photo (Proof)
-                </label>
-                <input
-                  type="file"
-                  accept="image/*"
-                  onChange={handleInvoicePhotoUpload}
-                  className="w-full text-xs font-bold text-slate-600 mb-2 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-black file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
-                />
-                {invoicePhoto && (
-                  <img src={invoicePhoto} alt="Invoice Preview" className="mb-4 h-24 rounded-xl border border-slate-200 object-cover" />
+                    <div>
+                      <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Product</label>
+                      <input
+                        type="text"
+                        value={resolveScForm.product}
+                        onChange={(e) => setResolveScForm({ ...resolveScForm, product: e.target.value })}
+                        className="w-full bg-white p-2.5 rounded-xl border border-slate-200 font-bold text-xs text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Receive (Kaun Receive Kar Raha) *</label>
+                        <input
+                          type="text"
+                          value={resolveScForm.receivedBy}
+                          onChange={(e) => setResolveScForm({ ...resolveScForm, receivedBy: e.target.value })}
+                          placeholder="Receiver Name"
+                          className="w-full bg-white p-2.5 rounded-xl border border-slate-200 font-bold text-xs text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Complaint / Complete No. *</label>
+                        <input
+                          type="text"
+                          value={resolveScForm.complaintNo}
+                          onChange={(e) => setResolveScForm({ ...resolveScForm, complaintNo: e.target.value })}
+                          placeholder="e.g., CMP-8921"
+                          className="w-full bg-white p-2.5 rounded-xl border border-slate-200 font-bold text-xs text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <div>
+                        <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Pavti Date</label>
+                        <input
+                          type="date"
+                          value={resolveScForm.pavtiDate}
+                          onChange={(e) => setResolveScForm({ ...resolveScForm, pavtiDate: e.target.value })}
+                          className="w-full bg-white p-2.5 rounded-xl border border-slate-200 font-bold text-xs text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Call Count</label>
+                        <div className="flex items-center gap-2 bg-white p-1.5 rounded-xl border border-slate-200">
+                          <span className="font-black text-xs text-slate-900 flex-1 text-center">{resolveScForm.callCount || 0}</span>
+                          <button
+                            type="button"
+                            onClick={() => setResolveScForm({ ...resolveScForm, callCount: (resolveScForm.callCount || 0) + 1 })}
+                            className="bg-slate-800 text-white text-[10px] font-black px-2.5 py-1 rounded-lg"
+                          >
+                            +1
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Pavti Photo Upload</label>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        onChange={async (e) => {
+                          const f = e.target.files && e.target.files[0];
+                          if (f) {
+                            const url = await compressImageToDataUrl(f, 1000, 0.75);
+                            setResolveScForm(prev => ({ ...prev, pavtiPhoto: url }));
+                          }
+                        }}
+                        className="w-full text-xs font-bold text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-black file:bg-white file:text-indigo-700"
+                      />
+                      {resolveScForm.pavtiPhoto && (
+                        <img src={resolveScForm.pavtiPhoto} alt="Pavti Preview" className="mt-2 h-20 rounded-xl border border-indigo-200 object-cover" />
+                      )}
+                    </div>
+
+                    <div className="bg-emerald-50 p-2.5 rounded-xl border border-emerald-200 space-y-2">
+                      <label className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={resolveScForm.replacementReceived}
+                          onChange={(e) => setResolveScForm({ ...resolveScForm, replacementReceived: e.target.checked })}
+                          className="w-4 h-4 accent-emerald-600"
+                        />
+                        <span className="font-black text-[11px] text-emerald-900 uppercase">Replacement Received (Dealer Delivery Proof)</span>
+                      </label>
+                      <div>
+                        <label className="text-[10px] font-black uppercase text-emerald-800 mb-1 block">Dealer Receive Proof Photo</label>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={async (e) => {
+                            const f = e.target.files && e.target.files[0];
+                            if (f) {
+                              const url = await compressImageToDataUrl(f, 1000, 0.75);
+                              setResolveScForm(prev => ({ ...prev, dealerProofPhoto: url }));
+                            }
+                          }}
+                          className="w-full text-xs font-bold text-slate-600 file:mr-3 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-[10px] file:font-black file:bg-white file:text-emerald-700"
+                        />
+                        {resolveScForm.dealerProofPhoto && (
+                          <img src={resolveScForm.dealerProofPhoto} alt="Dealer Proof" className="mt-2 h-16 rounded-xl border border-emerald-200 object-cover" />
+                        )}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">🎙️ Call Recording Upload</label>
+                      <input
+                        type="file"
+                        accept="audio/*"
+                        onChange={async (e) => {
+                          const f = e.target.files && e.target.files[0];
+                          if (f) {
+                            const url = await readFileAsDataUrl(f);
+                            setResolveScForm(prev => ({ ...prev, callRecording: url, callRecordingName: f.name }));
+                          }
+                        }}
+                        className="w-full text-xs font-bold text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-black file:bg-white file:text-slate-700"
+                      />
+                      {resolveScForm.callRecording && (
+                        <audio controls src={resolveScForm.callRecording} className="w-full mt-2 h-8" />
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  <div>
+                    <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">
+                      CN Number
+                    </label>
+                    <input
+                      type="text"
+                      value={cnNumber}
+                      onChange={(e) => setCnNumber(e.target.value)}
+                      placeholder="e.g., CN #1042"
+                      className="w-full bg-slate-50 p-3 rounded-xl border border-slate-200 outline-none font-bold text-sm text-slate-800 mb-4 focus:ring-2 focus:ring-blue-500"
+                    />
+
+                    <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">
+                      Invoice Photo (Proof)
+                    </label>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      onChange={handleInvoicePhotoUpload}
+                      className="w-full text-xs font-bold text-slate-600 mb-2 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-black file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
+                    />
+                    {invoicePhoto && (
+                      <img src={invoicePhoto} alt="Invoice Preview" className="mb-4 h-24 rounded-xl border border-slate-200 object-cover" />
+                    )}
+                  </div>
                 )}
 
                 <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">
