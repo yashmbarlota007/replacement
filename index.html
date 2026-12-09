@@ -1,4 +1,4 @@
-﻿﻿﻿﻿﻿﻿﻿<!DOCTYPE html>
+﻿﻿﻿﻿﻿﻿﻿﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -662,11 +662,6 @@ try {
 
     const handleReplaceToDealerReceive = (ticket) => {
       const d = scMap[ticket.ticketId] || {};
-      if (ticket.phone && !d.pavtiWaSent) {
-        alert("⚠️ WhatsApp Mandatory Hai! Pehle dealer ko Pavti WhatsApp par bhej rahe hain.");
-        sendPavtiWhatsApp(ticket);
-        return;
-      }
       if (!window.confirm(`Confirm Replace to Dealer Receive for ${ticket.ticketId}?`)) return;
       const updated = { ...d, replacementReceived: true };
       saveScFormLocally(ticket.ticketId, updated);
@@ -1432,7 +1427,7 @@ try {
                                   onClick={() => sendPavtiWhatsApp(ticket)}
                                   className={`w-full text-xs font-black py-2.5 px-3 rounded-xl shadow-sm transition active:scale-95 uppercase tracking-wider ${scData.pavtiWaSent ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-green-500 hover:bg-green-600 text-white'}`}
                                 >
-                                  {scData.pavtiWaSent ? '✅ Pavti WA Sent (Resend)' : '📲 Send Pavti WA*'}
+                                  {scData.pavtiWaSent ? '✅ Pavti WA Sent (Resend)' : '📲 Send Pavti WA'}
                                 </button>
                                 <button
                                   onClick={() => handleReplaceToDealerReceive(ticket)}
