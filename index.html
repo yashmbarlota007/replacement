@@ -1,4 +1,4 @@
-﻿﻿﻿﻿﻿﻿﻿﻿<!DOCTYPE html>
+﻿﻿﻿﻿﻿﻿﻿﻿﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -608,8 +608,26 @@ try {
 
     const handleScSave = () => {
       if (!scModalTicket) return;
+      if (!scForm.receivedBy.trim() || !scForm.complaintNo.trim()) {
+        return alert("Service Center ke liye Receiver Name aur Complaint No. bharna zaroori hai!");
+      }
       saveScFormLocally(scModalTicket.ticketId, scForm);
-      setScModalTicket(null);
+      const summary = [
+        scForm.product.trim() ? `Product: ${scForm.product.trim()}` : "",
+        scForm.receivedBy.trim() ? `Receiver: ${scForm.receivedBy.trim()}` : "",
+        scForm.complaintNo.trim() ? `Complaint#: ${scForm.complaintNo.trim()}` : "",
+        scForm.pavtiDate ? `Pavti Date: ${scForm.pavtiDate}` : "",
+        `Calls: ${scForm.callCount || 0}`,
+        scForm.replacementReceived ? "Replacement Received: Yes" : "",
+        scForm.pavtiPhoto ? "[Pavti Photo Attached]" : "",
+        scForm.dealerProofPhoto ? "[Dealer Proof Attached]" : ""
+      ].filter(Boolean).join(" | ");
+
+      updateStatus(scModalTicket, "Sent to Brand Service Center", {
+        resolutionType: "Sent to Brand Service Center",
+        resolutionDetails: summary,
+        brandRtoStatus: scForm.replacementReceived ? "Received by Dealer" : "Pending"
+      }, true);
     };
 
     const handleScCallDealer = (ticket) => {
@@ -1412,7 +1430,7 @@ try {
                                     ⚖️ Finalize Settlement (CN / Dispatch)
                                   </button>
                                   <button
-                                    onClick={() => openResolveModal(ticket, "Sent to Brand Service Center")}
+                                    onClick={() => openScModal(ticket)}
                                     className="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-black py-3 rounded-xl shadow-md transition active:scale-95 text-xs tracking-wider uppercase"
                                   >
                                     🏢 Send to Brand Service Center
@@ -1423,6 +1441,12 @@ try {
 
                             {activeTab === "ServiceCenter" && (
                               <div className="space-y-2">
+                                <button
+                                  onClick={() => openScModal(ticket)}
+                                  className="w-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black py-2.5 px-3 rounded-xl shadow-sm transition active:scale-95 uppercase tracking-wider"
+                                >
+                                  🏢 Send to Brand Service Center
+                                </button>
                                 <button
                                   onClick={() => sendPavtiWhatsApp(ticket)}
                                   className={`w-full text-xs font-black py-2.5 px-3 rounded-xl shadow-sm transition active:scale-95 uppercase tracking-wider ${scData.pavtiWaSent ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-green-500 hover:bg-green-600 text-white'}`}
@@ -1802,182 +1826,30 @@ try {
                   <option value="">-- Select Outcome --</option>
                   <option value="Credit Note Issued">Credit Note Issued (Ledger Updated)</option>
                   <option value="Replacement Dispatched">New Piece Dispatched</option>
-                  <option value="Sent to Brand Service Center">🏢 Send to Brand Service Center</option>
                 </select>
 
-                {resolveType === "Sent to Brand Service Center" ? (
-                  <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-3.5 mb-4 space-y-3">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-black text-indigo-900 uppercase tracking-wider">
-                        🏢 Service Center Detail
-                      </span>
-                      {showResolveModal.phone && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            const nextCount = (resolveScForm.callCount || 0) + 1;
-                            setResolveScForm(prev => ({ ...prev, callCount: nextCount }));
-                            window.location.href = `tel:${showResolveModal.phone}`;
-                          }}
-                          className="bg-green-600 hover:bg-green-700 text-white font-black px-2.5 py-1.5 rounded-lg text-[10px] flex items-center gap-1 shadow"
-                        >
-                          <span>📞</span> Call Dealer ({resolveScForm.callCount || 0})
-                        </button>
-                      )}
-                    </div>
+                <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">
+                  CN Number
+                </label>
+                <input
+                  type="text"
+                  value={cnNumber}
+                  onChange={(e) => setCnNumber(e.target.value)}
+                  placeholder="e.g., CN #1042"
+                  className="w-full bg-slate-50 p-3 rounded-xl border border-slate-200 outline-none font-bold text-sm text-slate-800 mb-4 focus:ring-2 focus:ring-blue-500"
+                />
 
-                    <div>
-                      <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Product</label>
-                      <input
-                        type="text"
-                        value={resolveScForm.product}
-                        onChange={(e) => setResolveScForm({ ...resolveScForm, product: e.target.value })}
-                        className="w-full bg-white p-2.5 rounded-xl border border-slate-200 font-bold text-xs text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
-                      />
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Receive (Kaun Receive Kar Raha) *</label>
-                        <input
-                          type="text"
-                          value={resolveScForm.receivedBy}
-                          onChange={(e) => setResolveScForm({ ...resolveScForm, receivedBy: e.target.value })}
-                          placeholder="Receiver Name"
-                          className="w-full bg-white p-2.5 rounded-xl border border-slate-200 font-bold text-xs text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Complaint / Complete No. *</label>
-                        <input
-                          type="text"
-                          value={resolveScForm.complaintNo}
-                          onChange={(e) => setResolveScForm({ ...resolveScForm, complaintNo: e.target.value })}
-                          placeholder="e.g., CMP-8921"
-                          className="w-full bg-white p-2.5 rounded-xl border border-slate-200 font-bold text-xs text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2.5">
-                      <div>
-                        <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Pavti Date</label>
-                        <input
-                          type="date"
-                          value={resolveScForm.pavtiDate}
-                          onChange={(e) => setResolveScForm({ ...resolveScForm, pavtiDate: e.target.value })}
-                          className="w-full bg-white p-2.5 rounded-xl border border-slate-200 font-bold text-xs text-slate-800 outline-none focus:ring-2 focus:ring-indigo-500"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Call Count</label>
-                        <div className="flex items-center gap-2 bg-white p-1.5 rounded-xl border border-slate-200">
-                          <span className="font-black text-xs text-slate-900 flex-1 text-center">{resolveScForm.callCount || 0}</span>
-                          <button
-                            type="button"
-                            onClick={() => setResolveScForm({ ...resolveScForm, callCount: (resolveScForm.callCount || 0) + 1 })}
-                            className="bg-slate-800 text-white text-[10px] font-black px-2.5 py-1 rounded-lg"
-                          >
-                            +1
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">Pavti Photo Upload</label>
-                      <input
-                        type="file"
-                        accept="image/*"
-                        onChange={async (e) => {
-                          const f = e.target.files && e.target.files[0];
-                          if (f) {
-                            const url = await compressImageToDataUrl(f, 1000, 0.75);
-                            setResolveScForm(prev => ({ ...prev, pavtiPhoto: url }));
-                          }
-                        }}
-                        className="w-full text-xs font-bold text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-black file:bg-white file:text-indigo-700"
-                      />
-                      {resolveScForm.pavtiPhoto && (
-                        <img src={resolveScForm.pavtiPhoto} alt="Pavti Preview" className="mt-2 h-20 rounded-xl border border-indigo-200 object-cover" />
-                      )}
-                    </div>
-
-                    <div className="bg-emerald-50 p-2.5 rounded-xl border border-emerald-200 space-y-2">
-                      <label className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={resolveScForm.replacementReceived}
-                          onChange={(e) => setResolveScForm({ ...resolveScForm, replacementReceived: e.target.checked })}
-                          className="w-4 h-4 accent-emerald-600"
-                        />
-                        <span className="font-black text-[11px] text-emerald-900 uppercase">Replacement Received (Dealer Delivery Proof)</span>
-                      </label>
-                      <div>
-                        <label className="text-[10px] font-black uppercase text-emerald-800 mb-1 block">Dealer Receive Proof Photo</label>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={async (e) => {
-                            const f = e.target.files && e.target.files[0];
-                            if (f) {
-                              const url = await compressImageToDataUrl(f, 1000, 0.75);
-                              setResolveScForm(prev => ({ ...prev, dealerProofPhoto: url }));
-                            }
-                          }}
-                          className="w-full text-xs font-bold text-slate-600 file:mr-3 file:py-1 file:px-2.5 file:rounded-lg file:border-0 file:text-[10px] file:font-black file:bg-white file:text-emerald-700"
-                        />
-                        {resolveScForm.dealerProofPhoto && (
-                          <img src={resolveScForm.dealerProofPhoto} alt="Dealer Proof" className="mt-2 h-16 rounded-xl border border-emerald-200 object-cover" />
-                        )}
-                      </div>
-                    </div>
-
-                    <div>
-                      <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">🎙️ Call Recording Upload</label>
-                      <input
-                        type="file"
-                        accept="audio/*"
-                        onChange={async (e) => {
-                          const f = e.target.files && e.target.files[0];
-                          if (f) {
-                            const url = await readFileAsDataUrl(f);
-                            setResolveScForm(prev => ({ ...prev, callRecording: url, callRecordingName: f.name }));
-                          }
-                        }}
-                        className="w-full text-xs font-bold text-slate-600 file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-black file:bg-white file:text-slate-700"
-                      />
-                      {resolveScForm.callRecording && (
-                        <audio controls src={resolveScForm.callRecording} className="w-full mt-2 h-8" />
-                      )}
-                    </div>
-                  </div>
-                ) : (
-                  <div>
-                    <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">
-                      CN Number
-                    </label>
-                    <input
-                      type="text"
-                      value={cnNumber}
-                      onChange={(e) => setCnNumber(e.target.value)}
-                      placeholder="e.g., CN #1042"
-                      className="w-full bg-slate-50 p-3 rounded-xl border border-slate-200 outline-none font-bold text-sm text-slate-800 mb-4 focus:ring-2 focus:ring-blue-500"
-                    />
-
-                    <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">
-                      Invoice Photo (Proof)
-                    </label>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      onChange={handleInvoicePhotoUpload}
-                      className="w-full text-xs font-bold text-slate-600 mb-2 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-black file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
-                    />
-                    {invoicePhoto && (
-                      <img src={invoicePhoto} alt="Invoice Preview" className="mb-4 h-24 rounded-xl border border-slate-200 object-cover" />
-                    )}
-                  </div>
+                <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">
+                  Invoice Photo (Proof)
+                </label>
+                <input
+                  type="file"
+                  accept="image/*"
+                  onChange={handleInvoicePhotoUpload}
+                  className="w-full text-xs font-bold text-slate-600 mb-2 file:mr-3 file:py-2 file:px-4 file:rounded-xl file:border-0 file:text-xs file:font-black file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
+                />
+                {invoicePhoto && (
+                  <img src={invoicePhoto} alt="Invoice Preview" className="mb-4 h-24 rounded-xl border border-slate-200 object-cover" />
                 )}
 
                 <label className="text-[10px] font-black uppercase text-slate-500 mb-1 block">
