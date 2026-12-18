@@ -1,4 +1,4 @@
-﻿﻿﻿﻿﻿﻿﻿﻿﻿<!DOCTYPE html>
+﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -611,7 +611,8 @@ try {
       if (!scForm.receivedBy.trim() || !scForm.complaintNo.trim()) {
         return alert("Service Center ke liye Receiver Name aur Complaint No. bharna zaroori hai!");
       }
-      saveScFormLocally(scModalTicket.ticketId, scForm);
+      const targetTicket = scModalTicket;
+      saveScFormLocally(targetTicket.ticketId, scForm);
       const summary = [
         scForm.product.trim() ? `Product: ${scForm.product.trim()}` : "",
         scForm.receivedBy.trim() ? `Receiver: ${scForm.receivedBy.trim()}` : "",
@@ -623,7 +624,19 @@ try {
         scForm.dealerProofPhoto ? "[Dealer Proof Attached]" : ""
       ].filter(Boolean).join(" | ");
 
-      updateStatus(scModalTicket, "Sent to Brand Service Center", {
+      // Optimistically update ticket so Service Center Tracking shows immediately
+      setTickets(prev => prev.map(t => t.ticketId === targetTicket.ticketId ? {
+        ...t,
+        status: "Sent to Brand Service Center",
+        resolutionType: "Sent to Brand Service Center",
+        resolutionDetails: summary,
+        brandRtoStatus: scForm.replacementReceived ? "Received by Dealer" : "Pending"
+      } : t));
+
+      setScModalTicket(null);
+      setActiveTab("ServiceCenter");
+
+      updateStatus(targetTicket, "Sent to Brand Service Center", {
         resolutionType: "Sent to Brand Service Center",
         resolutionDetails: summary,
         brandRtoStatus: scForm.replacementReceived ? "Received by Dealer" : "Pending"
@@ -1742,7 +1755,7 @@ try {
                     onClick={handleScSave}
                     className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-black py-3 rounded-xl text-xs uppercase shadow"
                   >
-                    💾 Save Details
+                    ✅ Submit &amp; Save
                   </button>
                 </div>
               </div>
