@@ -1,4 +1,4 @@
-﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿<!DOCTYPE html>
+﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -1454,12 +1454,6 @@ try {
 
                             {activeTab === "ServiceCenter" && (
                               <div className="space-y-2">
-                                <button
-                                  onClick={() => openScModal(ticket)}
-                                  className="w-full bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-black py-2.5 px-3 rounded-xl shadow-sm transition active:scale-95 uppercase tracking-wider"
-                                >
-                                  🏢 Send to Brand Service Center
-                                </button>
                                 <button
                                   onClick={() => sendPavtiWhatsApp(ticket)}
                                   className={`w-full text-xs font-black py-2.5 px-3 rounded-xl shadow-sm transition active:scale-95 uppercase tracking-wider ${scData.pavtiWaSent ? 'bg-emerald-100 text-emerald-800 border border-emerald-300' : 'bg-green-500 hover:bg-green-600 text-white'}`}
