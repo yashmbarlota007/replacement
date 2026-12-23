@@ -1,4 +1,4 @@
-﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿<!DOCTYPE html>
+﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿﻿<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
@@ -273,6 +273,30 @@ try {
       fetchProductCatalogImages();
     }, []);
 
+    // Build shopName -> valid phone lookup so tickets with #ERROR! or blank phone auto-recover
+    const shopPhoneMap = useMemo(() => {
+      const map = {};
+      tickets.forEach(t => {
+        const digits = String(t.phone || '').replace(/\D/g, '');
+        if (t.shopName && digits.length >= 10) {
+          const key = t.shopName.trim().toLowerCase();
+          if (!map[key]) map[key] = digits;
+        }
+      });
+      return map;
+    }, [tickets]);
+
+    const getEffectivePhone = (ticket) => {
+      if (!ticket) return '';
+      const rawDigits = String(ticket.phone || '').replace(/\D/g, '');
+      if (rawDigits.length >= 10) return rawDigits;
+      if (ticket.shopName) {
+        const recovered = shopPhoneMap[ticket.shopName.trim().toLowerCase()];
+        if (recovered) return recovered;
+      }
+      return '';
+    };
+
     const fetchProductCatalogImages = () => {
       fetch(PRODUCTS_API_URL, {
         method: 'POST',
@@ -395,12 +419,17 @@ try {
       });
     };
 
-    // Pending Inward WhatsApp Notification to Dealer (Mandatory)
+    // Pending Inward WhatsApp Notification to Dealer (Mandatory when valid phone exists)
     const sendInwardWhatsApp = (ticket) => {
-      const waPhone = formatWaPhone(ticket.phone);
+      let waPhone = formatWaPhone(getEffectivePhone(ticket));
       if (!waPhone) {
-        alert("Dealer phone number missing! WhatsApp nahi bhej sakte.");
-        return false;
+        const manual = window.prompt("Is ticket me dealer phone number invalid/missing hai (" + (ticket.phone || "Empty") + "). WhatsApp bhejne ke liye 10-digit mobile number daalein (ya Cancel karein):");
+        if (!manual) return false;
+        waPhone = formatWaPhone(manual);
+        if (waPhone.length < 10) {
+          alert("Valid 10-digit mobile number daalein!");
+          return false;
+        }
       }
       const msg = `*🎫 YASH MARKETING - REPLACEMENT RECEIVED*\n\n` +
         `Namaste *${ticket.shopName}*,\n` +
@@ -416,7 +445,8 @@ try {
     };
 
     const handleMarkInwarded = (ticket) => {
-      if (ticket.phone && !inwardWaMap[ticket.ticketId]) {
+      const validPhone = formatWaPhone(getEffectivePhone(ticket));
+      if (validPhone.length >= 10 && !inwardWaMap[ticket.ticketId]) {
         alert("⚠️ WhatsApp Mandatory Hai! Pehle dealer ko Inward update WhatsApp par bhej rahe hain.");
         sendInwardWhatsApp(ticket);
         return;
@@ -426,7 +456,7 @@ try {
 
     // Send Rejection WhatsApp Notification to Dealer
     const sendRejectionWhatsApp = (ticket, reasonText = "") => {
-      const waPhone = formatWaPhone(ticket.phone);
+      const waPhone = formatWaPhone(getEffectivePhone(ticket));
       if (!waPhone) return;
       const msg = `*❌ YASH MARKETING - TICKET REJECTED*\n\n` +
         `Namaste *${ticket.shopName}*,\n` +
@@ -667,10 +697,12 @@ try {
     };
 
     const sendPavtiWhatsApp = (ticket, formOverride = null) => {
-      const waPhone = formatWaPhone(ticket.phone);
+      let waPhone = formatWaPhone(getEffectivePhone(ticket));
       if (!waPhone) {
-        alert("Dealer phone number missing!");
-        return false;
+        const manual = window.prompt("Dealer phone number missing/invalid hai. Kripya 10-digit mobile number daalein:");
+        if (!manual) return false;
+        waPhone = formatWaPhone(manual);
+        if (!waPhone) return false;
       }
       const d = formOverride || { ...parseScFromResolutionDetails(ticket.resolutionDetails), ...(scMap[ticket.ticketId] || {}) };
       const updated = { ...d, pavtiWaSent: true };
@@ -1126,11 +1158,11 @@ try {
                             </h3>
                             <div className="flex flex-wrap items-center gap-2 mt-2">
                               <p className="text-xs font-bold text-slate-500">
-                                {ticket.date} • {ticket.phone}
+                                {ticket.date} • {getEffectivePhone(ticket) || ticket.phone || "No Phone"}
                               </p>
-                              {ticket.phone && (
+                              {getEffectivePhone(ticket) && (
                                 <button
-                                  onClick={() => activeTab === "ServiceCenter" ? handleScCallDealer(ticket) : (window.location.href = `tel:${ticket.phone}`)}
+                                  onClick={() => activeTab === "ServiceCenter" ? handleScCallDealer(ticket) : (window.location.href = `tel:${getEffectivePhone(ticket)}`)}
                                   className="inline-flex items-center gap-1 bg-green-100 hover:bg-green-200 text-green-700 px-2.5 py-0.5 rounded-full text-[10px] font-black transition cursor-pointer"
                                 >
                                   <span>📞</span> CALL DEALER
